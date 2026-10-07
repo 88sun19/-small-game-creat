@@ -1,0 +1,1825 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>无限跑酷</title>
+<style>
+  :root{
+    --bg-1:#0E1A2B; --bg-2:#1B2C4A; --text:#E8EEF7;
+    --primary:#FF7A3D; --gold:#FFB020; --blue:#3DA5FF;
+  }
+  *{ box-sizing:border-box; margin:0; padding:0; }
+  html,body{ height:100%; }
+  body{
+    background: radial-gradient(1200px 700px at 50% -10%, #24406B 0%, var(--bg-2) 45%, var(--bg-1) 100%);
+    color:var(--text); overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei","Hiragino Sans GB",system-ui,sans-serif;
+  }
+  /* 舞台：避开刘海与 Home 指示条，画面在其中保持 16:9 等比居中 */
+  .stage{
+    position:fixed;
+    top: env(safe-area-inset-top);        right: env(safe-area-inset-right);
+    bottom: calc(env(safe-area-inset-bottom) + 18px); left: env(safe-area-inset-left);
+    display:flex; align-items:center; justify-content:center;
+  }
+  canvas{
+    display:block; background:#0E1A2B;
+    border-radius:18px;
+    box-shadow:0 24px 60px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08) inset;
+    cursor:pointer; touch-action:none; -webkit-tap-highlight-color:transparent;
+    -webkit-user-select:none; user-select:none;
+  }
+  /* 操作已由画布内的圆形按键提供，触摸设备不再显示键盘说明 */
+  .tip{
+    position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 2px);
+    text-align:center; font-size:11px; color:#78849A; letter-spacing:.4px; pointer-events:none;
+  }
+  .tip b{ color:var(--gold); font-weight:600; }
+  @media (hover:none) and (pointer:coarse){ .tip{ display:none; } }
+</style>
+</head>
+<body>
+<div class="stage">
+  <canvas id="game" width="960" height="540"></canvas>
+</div>
+<p class="tip"><b>空格 / ↑</b> 跳跃（可二段跳） · <b>↓</b> 滑铲 · <b>ESC</b> 暂停</p>
+
+<script>
+"use strict";
+
+/* ==========================================================================
+ *  1. CONFIG —— 全部可调参数集中区（调手感只改这里，逻辑区不要写死数字）
+ *  每项注释格式：作用说明 + 推荐范围
+ * ========================================================================== */
+const CONFIG = {
+  // 画面
+  screen: {
+    width: 960,            // 画布逻辑宽度（像素），与 canvas 标签保持一致
+    height: 540,           // 画布逻辑高度
+  },
+
+  // 角色
+  player: {
+    maxHp: 3,              // 开局血量格数，推荐 1~5
+    gravity: 2800,         // 重力加速度 px/s²，调大=下落更干脆不飘，推荐 2200~3600
+    jumpVelocity: -880,    // 一段跳初速度（负=向上），推荐 750~980（配合大重力才不飘）
+    doubleJumpVelocity: -740, // 二段跳初速度，推荐 620~860
+    fallGravityMultiplier: 1.3, // 下落时重力倍率（>1 让跳跃更利落），推荐 1.0~1.8
+    slideDuration: 0.5,    // 滑铲持续时间（秒），推荐 0.35~0.8
+    invincibleDuration: 1.2, // 受击后无敌时间（秒），推荐 0.8~2.0
+    width: 34,             // 站立碰撞宽
+    height: 46,            // 站立碰撞高
+    slideHeight: 26,       // 滑铲时碰撞高（用于钻过悬空横梁）
+    anchorX: 0.25,         // 角色固定在屏幕横向位置（0~1），推荐 0.2~0.3
+  },
+
+  // 世界 / 速度 / 地形
+  world: {
+    baseSpeed: 340,        // 起始跑速 px/s，推荐 260~420
+    maxSpeed: 780,         // 最高跑速 px/s（随难度曲线逼近），推荐 600~950
+    pixelsPerMeter: 12,    // 多少像素算 1 米（越小=米数涨得越快），推荐 8~20
+    groundY: 430,          // 基准地面顶部 y 坐标，推荐 380~460
+    levelOffsets: [0, -46, -92], // 平台相对基准地面的高度变体（负=更高）
+    chunkLength: 820,      // 单个地形块长度，推荐 600~1000
+    pitMinWidth: 70,       // 最窄坑宽，推荐 50~110
+    pitMaxWidth: 95,       // 开局最宽坑宽，推荐 70~130
+    pitMaxLimit: 155,      // 后期最宽坑宽，必须明显小于「跑速 × 滞空时间」，推荐 130~190
+    pitChanceStart: 0.20,  // 开局每个平台后出现坑的概率（前期坑很少），推荐 0.05~0.4
+    pitChanceEnd: 0.95,    // 后期出现坑的概率，推荐 0.7~1.0
+    platformMinLen: 260,   // 最短平台长度，推荐 180~320
+    platformMaxLen: 520,   // 最长平台长度，推荐 380~700
+  },
+
+  // 难度曲线：0（开局）→ 1（rampMeters 米后拉满），一切难度都由它驱动
+  difficulty: {
+    rampMeters: 2500,      // 多少米后难度拉满，调大=整体更平缓，推荐 1200~4000
+    curve: 1.35,           // 曲线指数，>1 前期更缓、后期才上来，推荐 1.0~2.0
+  },
+
+  // 阶段（每 1000m 换一次场景）
+  stage: {
+    metersPerStage: 1000,  // 每多少米进入下一阶段，推荐 500~2000
+    themes: [
+      { name:'清晨', sky:['#7EC8F2','#D8F1FF'], far:'#8FB6D9', mid:'#5E8FC4', near:'#3F6FA8', ground:'#3DDC84', groundDeep:'#2A9C63', sun:'#FFD84D', star:0 },
+      { name:'枫林', sky:['#FFB067','#FFE3B0'], far:'#D08A5A', mid:'#A85F3A', near:'#6B3B24', ground:'#D4763A', groundDeep:'#8A4A22', sun:'#FF7A2F', star:0 },
+      { name:'夜晚', sky:['#101C33','#22375C'], far:'#1E3057', mid:'#15243F', near:'#0E1728', ground:'#3DA5FF', groundDeep:'#1F6FB8', sun:'#E8EEF7', star:70 },
+      { name:'极光', sky:['#3B2E6E','#7B5EA7'], far:'#4A3C82', mid:'#332A5C', near:'#1E1838', ground:'#57F2C7', groundDeep:'#1E9C86', sun:'#B6FFEC', star:40 },
+    ],
+  },
+
+  // 金币
+  coin: {
+    value: 1,              // 单枚金币计入钱包数量
+    scoreValue: 10,        // 单枚金币计入本局得分
+    radius: 9,             // 金币半径
+    magnetRadius: 150,     // 磁铁生效半径，推荐 110~220
+    clusterMin: 3,         // 每串金币最少数量
+    clusterMax: 7,         // 每串金币最多数量
+    gapMin: 30,            // 串内金币间距
+    gapMax: 46,            // 串内金币间距上限
+    spawnGapMin: 220,      // 金币串之间的最小间隔
+    spawnGapMax: 430,      // 金币串之间的最大间隔
+    arcChance: 0.45,       // 金币串呈弧形（跳跃引导线）的概率
+  },
+
+  // 道具
+  powerups: {
+    spawnGapMin: 900,      // 道具之间最小间隔，推荐 700~1400
+    spawnGapMax: 1600,     // 道具之间最大间隔，推荐 1200~2200
+    weights: {             // 出现权重（相对值，可任意调；heal 会按残血动态加权）
+      magnet: 26, shield: 24, dash: 20, double: 18, heal: 14,
+    },
+    heal: { amount: 1, bonusScore: 50 }, // 回血：回复格数 / 满血时改为加分
+    magnet: { duration: 8,  radius: 170 },       // 磁铁：持续时间 / 吸附半径
+    shield: { duration: 14 },                    // 护盾：持续时间（被撞则立即消耗）
+    dash:   { duration: 3.5, speedMultiplier: 1.9 }, // 冲刺：持续时间 / 速度倍率
+    double: { duration: 10, multiplier: 2 },     // 双倍金币：持续时间 / 收益倍率
+  },
+
+  // 计分
+  score: {
+    perMeter: 1,           // 每跑 1 米得分，推荐 1~3
+    dashKill: 25,          // 冲刺撞飞障碍的额外得分
+  },
+
+  // 障碍
+  obstacle: {
+    spawnGapMin: 320,      // 开局障碍最小间隔，推荐 260~420
+    spawnGapMax: 620,      // 开局障碍最大间隔，推荐 480~800
+    minGap: 230,           // 后期（难度拉满）的间隔，防止密到无法通过，推荐 180~280
+    types: { box: 40, spike: 34, bar: 26 }, // 三种障碍出现权重
+    box:   { width: 40, height: 56 },   // 地面箱子：需要跳
+    spike: { width: 34, height: 34 },   // 地面尖刺：需要跳
+    bar:   { width: 46, height: 130, bottomGap: 34 }, // 悬空横梁：底边距地 34（站立撞到、滑铲可通过）
+  },
+
+  // 特效与音频
+  effect: {
+    shakeEnabled: true,    // 屏幕震动总开关
+    particleEnabled: true, // 粒子总开关
+    maxParticles: 260,     // 粒子上限，推荐 120~400
+    shakeOnHit: 14,        // 撞击时震动强度，推荐 6~22
+    shakeOnFall: 22,       // 掉坑时震动强度
+  },
+  audio: {
+    enabled: true,         // 音效总开关
+    volume: 0.32,          // 音量 0~1
+  },
+  guide: {
+    showOnFirstPlay: true, // 首局显示操作引导
+    duration: 3.5,         // 引导显示时长（秒）
+  },
+
+  // 屏幕虚拟按键（画布右下/左下两个圆形按钮）
+  touch: {
+    buttonRadius: 46,      // 按钮半径（逻辑像素），推荐 40~56
+    marginX: 34,            // 按钮距左右边缘
+    marginBottom: 30,       // 按钮距底边
+  },
+
+  // 存档键名
+  storage: { key: 'endless_runner_save_v1' },
+
+  // 皮肤商店
+  shop: {
+    skins: [
+      // body=身体亮部  bodyDeep=身体暗部/四肢  accent=肚皮  toe=趾尖  eye=虹膜
+      { id:'classic', name:'焦糖布丁', price:0,
+        body:'#FFD84D', bodyDeep:'#F2A03D', accent:'#F7F1E3', toe:'#7A4A28', eye:'#4A7C59' },
+      { id:'flame',   name:'烈焰果龙', price:300,
+        body:'#FF9A4D', bodyDeep:'#E2502B', accent:'#FFE2CC', toe:'#6E2F18', eye:'#7A3B1E' },
+      { id:'mint',    name:'青苔蕨龙', price:600,
+        body:'#8FE08A', bodyDeep:'#3FA06A', accent:'#EFFAF0', toe:'#2A6244', eye:'#2E6B4F' },
+      { id:'grape',   name:'葡萄软糖', price:1000,
+        body:'#C7A8FF', bodyDeep:'#7E5BC4', accent:'#F3ECFF', toe:'#432C6E', eye:'#4A3A7A' },
+      { id:'rose',    name:'蜜桃气泡', price:1500,
+        body:'#FFB3CE', bodyDeep:'#F0688F', accent:'#FFF0F6', toe:'#8A2D4C', eye:'#8A3350' },
+      { id:'gold',    name:'黄金传说', price:3000,
+        body:'#FFE082', bodyDeep:'#E0A030', accent:'#FFF8DC', toe:'#8A5A18', eye:'#6A4A12' },
+    ],
+  },
+};
+
+/* ==========================================================================
+ *  2. 工具函数
+ * ========================================================================== */
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randInt = (a, b) => Math.floor(rand(a, b + 1));
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+function weightedPick(weightMap) {
+  let total = 0;
+  for (const k in weightMap) total += weightMap[k];
+  let r = Math.random() * total;
+  for (const k in weightMap) { r -= weightMap[k]; if (r <= 0) return k; }
+  return Object.keys(weightMap)[0];
+}
+
+function aabb(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+// 粗箭头图标：dir=1 向上（跳跃），dir=-1 向下（滑铲）
+function drawArrow(ctx, cx, cy, size, dir) {
+  const w = size * 0.60, head = size * 0.52;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - dir * head);
+  ctx.lineTo(cx + w, cy - dir * head + dir * head * 0.95);
+  ctx.lineTo(cx + w * 0.36, cy - dir * head + dir * head * 0.95);
+  ctx.lineTo(cx + w * 0.36, cy + dir * head * 0.70);
+  ctx.lineTo(cx - w * 0.36, cy + dir * head * 0.70);
+  ctx.lineTo(cx - w * 0.36, cy - dir * head + dir * head * 0.95);
+  ctx.lineTo(cx - w, cy - dir * head + dir * head * 0.95);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Q 版小龙的侧面躯干布局：头在前上、躯干在后下，整体略微前倾
+// 五官和四肢都基于这份布局定位，保证形状与配件永远对得上
+function dinoLayout(x, y, fw, fh) {
+  return {
+    tilt: -0.22,                                                                       // 前倾角（弧度）
+    headCx: x + fw * 0.60, headCy: y + fh * 0.26, headRx: fw * 0.32, headRy: fh * 0.235,
+    bodyCx: x + fw * 0.34, bodyCy: y + fh * 0.52, bodyRx: fw * 0.36, bodyRy: fh * 0.27,
+  };
+}
+
+// 绘制小龙的身体本体（侧面朝右）：头 + 躯干两个椭圆融合成一体
+// 只画「身体 + 体色渐变 + 侧腹白斑 + 体积光影」，不含五官四肢，便于拖影和商店预览复用
+function drawDinoBody(ctx, x, y, fw, fh, skin) {
+  const L = dinoLayout(x, y, fw, fh);
+
+  // 一个路径包含两个子路径：fill 得到融合轮廓，clip 得到两者的并集
+  ctx.beginPath();
+  ctx.ellipse(L.bodyCx, L.bodyCy, L.bodyRx, L.bodyRy, L.tilt, 0, Math.PI * 2);
+  ctx.ellipse(L.headCx, L.headCy, L.headRx, L.headRy, L.tilt, 0, Math.PI * 2);
+
+  const g = ctx.createLinearGradient(0, y, 0, y + fh);
+  g.addColorStop(0, skin.body);
+  g.addColorStop(0.55, skin.body);
+  g.addColorStop(1, skin.bodyDeep);
+  ctx.fillStyle = g;
+  ctx.fill();
+
+  // 体积光影：左上受光、右下落影，裁剪在身体轮廓内
+  ctx.save();
+  ctx.clip();
+  const sg = ctx.createRadialGradient(
+    L.bodyCx - L.bodyRx * 0.30, L.bodyCy - L.bodyRy * 0.55, fw * 0.06,
+    L.bodyCx + L.bodyRx * 0.20, L.bodyCy + L.bodyRy * 0.95, fw * 1.05
+  );
+  sg.addColorStop(0, 'rgba(255,255,255,.28)');
+  sg.addColorStop(0.5, 'rgba(255,255,255,0)');
+  sg.addColorStop(1, 'rgba(120,58,10,.20)');
+  ctx.fillStyle = sg;
+  ctx.fillRect(x - fw * 0.5, y - fh * 0.2, fw * 2, fh * 1.6);
+  ctx.restore();
+
+  // 侧腹白斑（尺寸控制在躯干椭圆内部，无需裁剪）
+  ctx.beginPath();
+  ctx.ellipse(L.bodyCx + L.bodyRx * 0.22, L.bodyCy + L.bodyRy * 0.32,
+              L.bodyRx * 0.60, L.bodyRy * 0.62, L.tilt, 0, Math.PI * 2);
+  ctx.fillStyle = skin.accent;
+  ctx.fill();
+}
+
+/* ==========================================================================
+ *  3. 存档模块（localStorage，全程容错，绝不因存档异常崩溃）
+ * ========================================================================== */
+const Save = {
+  data: { best: 0, bestDistance: 0, coins: 0, unlocked: ['classic'], skin: 'classic', played: false },
+  load() {
+    try {
+      const raw = localStorage.getItem(CONFIG.storage.key);
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p && typeof p === 'object') {
+          this.data.best = Number(p.best) || 0;
+          this.data.bestDistance = Number(p.bestDistance) || 0;
+          this.data.coins = Number(p.coins) || 0;
+          this.data.unlocked = Array.isArray(p.unlocked) && p.unlocked.length ? p.unlocked.filter(id => CONFIG.shop.skins.some(s => s.id === id)) : ['classic'];
+          if (!this.data.unlocked.includes('classic')) this.data.unlocked.push('classic');
+          this.data.skin = CONFIG.shop.skins.some(s => s.id === p.skin) && this.data.unlocked.includes(p.skin) ? p.skin : 'classic';
+          this.data.played = !!p.played;
+        }
+      }
+    } catch (e) { /* 存档损坏则用默认值 */ }
+  },
+  save() {
+    try { localStorage.setItem(CONFIG.storage.key, JSON.stringify(this.data)); } catch (e) {}
+  },
+  currentSkin() {
+    return CONFIG.shop.skins.find(s => s.id === this.data.skin) || CONFIG.shop.skins[0];
+  },
+};
+
+/* ==========================================================================
+ *  4. 音频模块（Web Audio 实时合成，无音频文件）
+ * ========================================================================== */
+const Audio2 = {
+  ctx: null,
+  init() {
+    if (this.ctx || !CONFIG.audio.enabled) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    } catch (e) { this.ctx = null; }
+  },
+  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); },
+  tone(freq, dur, type = 'square', vol = 1, slideTo = null) {
+    if (!CONFIG.audio.enabled || !this.ctx) return;
+    try {
+      const t = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(CONFIG.audio.volume * vol, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain).connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + dur + 0.02);
+    } catch (e) {}
+  },
+  jump()  { this.tone(420, 0.14, 'square', 0.7, 720); },
+  coin()  { this.tone(880, 0.09, 'triangle', 0.6, 1320); },
+  power() { this.tone(520, 0.16, 'sine', 0.8, 990); setTimeout(() => this.tone(780, 0.14, 'sine', 0.6, 1180), 90); },
+  hit()   { this.tone(180, 0.22, 'sawtooth', 0.9, 70); },
+  dash()  { this.tone(300, 0.3, 'sawtooth', 0.7, 900); },
+  die()   { this.tone(300, 0.5, 'square', 0.9, 60); },
+  click() { this.tone(660, 0.06, 'sine', 0.5); },
+};
+
+/* ==========================================================================
+ *  5. 输入模块
+ * ========================================================================== */
+const Input = {
+  pressed: Object.create(null),
+  jumpQueued: false,
+  slideQueued: false,
+  init() {
+    window.addEventListener('keydown', (e) => {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+      if (e.repeat) return;
+      this.pressed[e.code] = true;
+      Audio2.init(); Audio2.resume();
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') this.jumpQueued = true;
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.slideQueued = true;
+      if (e.code === 'Escape' || e.code === 'KeyP') Game.togglePause();
+      if (e.code === 'Enter') Game.enterKey();
+    });
+    window.addEventListener('keyup', (e) => { this.pressed[e.code] = false; });
+    window.addEventListener('blur', () => {
+      this.pressed = Object.create(null);
+      if (Game.state === 'playing') Game.togglePause();
+    });
+  },
+  consumeJump() { const v = this.jumpQueued; this.jumpQueued = false; return v; },
+  consumeSlide() { const v = this.slideQueued; this.slideQueued = false; return v; },
+};
+
+/* ==========================================================================
+ *  5b. 触摸模块（移动端手势：点击=跳跃，向下滑=滑铲）
+ *  说明：跳跃在 touchstart 即刻触发以保证手感；下滑在移动过程中即时判定
+ * ========================================================================== */
+const Touch = {
+  startX: 0, startY: 0,
+  active: false, consumed: false,
+  threshold: 28,         // 判定为手势的最小位移（CSS 像素换算后的画布像素）
+
+  // blocked：落点已在虚拟按键上时不启动滑动手势，避免按下按钮被误判成下滑
+  begin(x, y, blocked) {
+    this.startX = x; this.startY = y;
+    this.active = !blocked; this.consumed = false;
+  },
+  move(x, y) {
+    if (!this.active || this.consumed || Game.state !== 'playing') return;
+    const dx = x - this.startX, dy = y - this.startY;
+    // 只认"竖直为主"的滑动，且位移足够大
+    if (Math.abs(dy) < this.threshold || Math.abs(dy) <= Math.abs(dx)) return;
+    this.consumed = true;
+    if (dy > 0) Input.slideQueued = true;   // 下滑 = 滑铲
+    else Input.jumpQueued = true;           // 上滑 = （二段）跳
+  },
+  end() { this.active = false; this.consumed = false; },
+};
+
+/* ==========================================================================
+ *  6. UI 按钮系统（画布内按钮，每帧重建并绘制，鼠标点击命中检测）
+ * ========================================================================== */
+const UI = {
+  buttons: [],
+  mouse: { x: -999, y: -999, down: false },
+  begin() { this.buttons.length = 0; },
+  button(x, y, w, h, label, onClick, opt = {}) {
+    const hot = this.mouse.x >= x && this.mouse.x <= x + w && this.mouse.y >= y && this.mouse.y <= y + h;
+    this.buttons.push({ x, y, w, h, onClick, disabled: !!opt.disabled });
+    const ctx = Render.ctx;
+    const base = opt.disabled ? '#3A4A63' : (opt.color || '#FF7A3D');
+    ctx.save();
+    if (hot && !opt.disabled) { ctx.shadowColor = base; ctx.shadowBlur = 18; }
+    roundRect(ctx, x, y, w, h, opt.radius || 12);
+    ctx.fillStyle = opt.disabled ? 'rgba(58,74,99,.85)' : (hot ? base : 'rgba(255,255,255,.10)');
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = opt.disabled ? '#4A5B76' : base;
+    ctx.stroke();
+    ctx.fillStyle = opt.disabled ? '#8895A8' : '#FFFFFF';
+    ctx.font = `600 ${opt.font || 20}px "PingFang SC","Microsoft YaHei",sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+    ctx.restore();
+    return hot;
+  },
+
+  // 圆形虚拟按键：icon 为 'jump'（向上箭头）或 'slide'（向下箭头）
+  circleButton(cx, cy, r, icon, onClick, opt = {}) {
+    this.buttons.push({ cx, cy, r, circle: true, onClick, disabled: !!opt.disabled });
+    const ctx = Render.ctx;
+    const base = opt.color || '#FFFFFF';
+    const hot = !opt.disabled && Math.hypot(UI.mouse.x - cx, UI.mouse.y - cy) <= r;
+    const pressed = hot && UI.mouse.down;
+
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = opt.disabled ? 'rgba(58,74,99,.7)'
+      : (pressed ? 'rgba(255,255,255,.30)' : 'rgba(255,255,255,.13)');
+    ctx.fill();
+    if (pressed) { ctx.shadowColor = base; ctx.shadowBlur = 18; }
+    ctx.lineWidth = opt.lineWidth || 3;
+    ctx.strokeStyle = opt.disabled ? '#4A5B76' : (pressed ? base : 'rgba(255,255,255,.34)');
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = opt.disabled ? '#8895A8' : (pressed ? base : 'rgba(255,255,255,.92)');
+    drawArrow(ctx, cx, cy, r * 0.68, icon === 'jump' ? 1 : -1);
+    ctx.restore();
+    return hot;
+  },
+
+  click(mx, my) {
+    for (let i = this.buttons.length - 1; i >= 0; i--) {
+      const b = this.buttons[i];
+      const hit = b.circle
+        ? Math.hypot(mx - b.cx, my - b.cy) <= b.r
+        : (mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+      if (hit) {
+        if (!b.disabled) { Audio2.init(); Audio2.resume(); Audio2.click(); b.onClick(); }
+        return true;
+      }
+    }
+    return false;
+  },
+};
+
+/* ==========================================================================
+ *  7. 游戏全局状态
+ * ========================================================================== */
+const Game = {
+  state: 'menu',       // menu | playing | paused | over | shop
+  time: 0,
+  distance: 0,         // 本局距离（米）
+  score: 0,
+  coinScore: 0,        // 金币累计得分
+  bonusScore: 0,       // 撞飞障碍等额外得分
+  runCoins: 0,         // 本局吃到的金币
+  stageIndex: 0,
+  speed: CONFIG.world.baseSpeed,
+  segments: [],        // 地形段 { x0, x1, y }（y 为地面顶部）
+  coins: [],
+  obstacles: [],
+  powerups: [],
+  particles: [],
+  texts: [],
+  nextObstacleX: 0,
+  nextCoinX: 0,
+  nextPowerX: 0,
+  worldEndX: 0,
+  shake: 0,
+  flash: 0,
+  guideTimer: 0,
+  newRecord: false,
+  deathReason: '',
+  blinkTimer: 2,      // 距离下次闭眼的倒计时（秒）
+  blinkOpen: 1,       // 眼睛睁开比例 0.12~1，闭眼瞬间压到 0.12 再渐进弹回
+
+  player: {
+    x: 0, y: 0, vy: 0,
+    w: CONFIG.player.width, h: CONFIG.player.height,
+    onGround: false, jumps: 0,
+    sliding: false, slideTimer: 0,
+    hp: CONFIG.player.maxHp,
+    invincible: 0,
+    runPhase: 0,
+    squash: 1,
+  },
+
+  effects: { shield: 0, magnet: 0, dash: 0, double: 0 },
+
+  startRun() {
+    this.state = 'playing';
+    this.time = 0; this.distance = 0; this.score = 0; this.runCoins = 0;
+    this.coinScore = 0; this.bonusScore = 0;
+    this.stageIndex = 0; this.speed = CONFIG.world.baseSpeed;
+    this.segments.length = 0; this.coins.length = 0; this.obstacles.length = 0;
+    this.powerups.length = 0; this.particles.length = 0; this.texts.length = 0;
+    this.shake = 0; this.flash = 0; this.newRecord = false; this.deathReason = '';
+    this.blinkTimer = rand(1.5, 3); this.blinkOpen = 1;
+    this.guideTimer = CONFIG.guide.showOnFirstPlay && !Save.data.played ? CONFIG.guide.duration : 0;
+    Save.data.played = true; Save.save();
+
+    const p = this.player;
+    p.x = 0; p.hp = CONFIG.player.maxHp; p.vy = 0; p.onGround = true;
+    p.sliding = false; p.slideTimer = 0; p.jumps = 0; p.invincible = 0; p.squash = 1;
+    // 上一局可能在滑铲状态下死亡，必须把碰撞盒恢复成站立尺寸
+    p.h = CONFIG.player.height;
+    p.y = CONFIG.world.groundY - p.h;
+    this.effects.shield = 0; this.effects.magnet = 0; this.effects.dash = 0;
+    this.effects.double = 0;
+
+    this.worldEndX = 0;
+    World.lastY = CONFIG.world.groundY;
+    this.segments.push({ x0: -400, x1: 1200, y: CONFIG.world.groundY });
+    this.worldEndX = 1200;
+    this.nextObstacleX = 900;
+    this.nextCoinX = 700;
+    this.nextPowerX = 1300;
+  },
+
+  togglePause() {
+    if (this.state === 'playing') this.state = 'paused';
+    else if (this.state === 'paused') this.state = 'playing';
+  },
+
+  enterKey() {
+    if (this.state === 'menu') this.startRun();
+    else if (this.state === 'over') this.startRun();
+    else if (this.state === 'paused') this.state = 'playing';
+  },
+
+  gameOver(reason) {
+    this.state = 'over';
+    this.deathReason = reason;
+    this.shake = CONFIG.effect.shakeOnFall;
+    Audio2.die();
+    Save.data.coins += this.runCoins;
+    if (this.score > Save.data.best) { Save.data.best = this.score; this.newRecord = true; }
+    if (this.distance > Save.data.bestDistance) Save.data.bestDistance = this.distance;
+    Save.save();
+  },
+
+  // 难度系数 0→1：由距离驱动，曲线指数让前期爬升更缓
+  difficulty() {
+    const t = clamp(this.distance / CONFIG.difficulty.rampMeters, 0, 1);
+    return Math.pow(t, CONFIG.difficulty.curve);
+  },
+
+  currentSpeed() {
+    const boost = this.effects.dash > 0 ? CONFIG.powerups.dash.speedMultiplier : 1;
+    return Math.min(CONFIG.world.maxSpeed, this.speed) * boost;
+  },
+
+  theme() {
+    return CONFIG.stage.themes[this.stageIndex % CONFIG.stage.themes.length];
+  },
+};
+
+/* ==========================================================================
+ *  8. 渲染模块
+ * ========================================================================== */
+const Render = {
+  canvas: null, ctx: null,
+  bgCache: null, bgCacheTheme: '',
+  viewScale: 1,      // 逻辑坐标 → 画布物理像素的缩放比
+  cssW: 0, cssH: 0,  // 上一次应用到画布的 CSS 尺寸
+
+  // 逻辑分辨率恒定为 960×540，任何机型的可见范围完全一致。
+  // 画布 CSS 尺寸按可用区域等比适配：竖屏手机上下留边、桌面则放大到可用上限，
+  // 再按 devicePixelRatio 输出物理像素，保证高分屏清晰。
+  resize() {
+    const stage = this.canvas.parentElement;
+    const availW = Math.max(1, stage.clientWidth);
+    const availH = Math.max(1, stage.clientHeight);
+    const aspect = CONFIG.screen.width / CONFIG.screen.height;   // 16:9
+    let cssW = availW, cssH = availW / aspect;
+    if (cssH > availH) { cssH = availH; cssW = availH * aspect; }
+    cssW = Math.round(cssW); cssH = Math.round(cssH);
+    if (cssW < 2 || cssH < 2) return;
+
+    if (cssW !== this.cssW || cssH !== this.cssH) {
+      this.cssW = cssW; this.cssH = cssH;
+      this.canvas.style.width = cssW + 'px';
+      this.canvas.style.height = cssH + 'px';
+      const dpr = clamp(window.devicePixelRatio || 1, 1, 2.5);
+      this.canvas.width = Math.max(1, Math.round(cssW * dpr));
+      this.canvas.height = Math.max(1, Math.round(cssH * dpr));
+      this.viewScale = this.canvas.width / CONFIG.screen.width;
+      this.bgCache = null;             // 缩放比已变，离屏背景必须重建
+      this.bgCacheTheme = '';
+    }
+  },
+
+  init() {
+    this.canvas = document.getElementById('game');
+    this.ctx = this.canvas.getContext('2d');
+    this.canvas.addEventListener('mousemove', (e) => {
+      const r = this.canvas.getBoundingClientRect();
+      UI.mouse.x = (e.clientX - r.left) * (CONFIG.screen.width / r.width);
+      UI.mouse.y = (e.clientY - r.top) * (CONFIG.screen.height / r.height);
+    });
+    this.canvas.addEventListener('mouseleave', () => { UI.mouse.x = -999; UI.mouse.y = -999; });
+    this.canvas.addEventListener('mousedown', (e) => {
+      const r = this.canvas.getBoundingClientRect();
+      const mx = (e.clientX - r.left) * (CONFIG.screen.width / r.width);
+      const my = (e.clientY - r.top) * (CONFIG.screen.height / r.height);
+      UI.mouse.x = mx; UI.mouse.y = my; UI.mouse.down = true;
+      Audio2.init(); Audio2.resume();
+      // 跳跃改由左下虚拟按键触发，点击画面空白处不再有任何行为
+      UI.click(mx, my);
+    });
+    window.addEventListener('mouseup', () => { UI.mouse.down = false; });
+
+    // ---- 触屏支持 ----
+    const toCanvas = (t) => {
+      const r = this.canvas.getBoundingClientRect();
+      return {
+        x: (t.clientX - r.left) * (CONFIG.screen.width / r.width),
+        y: (t.clientY - r.top) * (CONFIG.screen.height / r.height),
+      };
+    };
+    this.canvas.addEventListener('touchstart', (e) => {
+      // 阻止默认行为：避免移动端合成 mousedown 导致一次点击触发两次跳跃
+      if (e.cancelable) e.preventDefault();
+      const p = toCanvas(e.changedTouches[0]);
+      UI.mouse.x = p.x; UI.mouse.y = p.y;
+      Audio2.init(); Audio2.resume();
+      UI.mouse.down = true;
+      const hit = UI.click(p.x, p.y);
+      Touch.begin(p.x, p.y, hit);      // 命中按钮时不启动滑动手势
+      // 跳跃改由左下虚拟按键触发，触摸画面空白处不再触发跳跃
+    }, { passive: false });
+    this.canvas.addEventListener('touchmove', (e) => {
+      if (e.cancelable) e.preventDefault();
+      const p = toCanvas(e.changedTouches[0]);
+      UI.mouse.x = p.x; UI.mouse.y = p.y;
+      Touch.move(p.x, p.y);
+    }, { passive: false });
+    const endTouch = () => { Touch.end(); UI.mouse.x = -999; UI.mouse.y = -999; UI.mouse.down = false; };
+    this.canvas.addEventListener('touchend', endTouch);
+    this.canvas.addEventListener('touchcancel', endTouch);
+  },
+
+  // 视差背景（离屏缓存远景，减少每帧重绘）
+  // 天空渐变与星空完全静止：缓存到离屏画布，避免每帧重建渐变 + 逐颗绘制星星
+  buildBgCache(theme) {
+    const W = CONFIG.screen.width, H = CONFIG.screen.height;
+    const S = this.viewScale;
+    // 按物理分辨率缓存，避免高 DPI 屏幕上天空与星星被放大而发虚
+    const cw = Math.max(1, Math.round(W * S)), ch = Math.max(1, Math.round(H * S));
+    if (!this.bgCache) this.bgCache = document.createElement('canvas');
+    if (this.bgCache.width !== cw || this.bgCache.height !== ch) {
+      this.bgCache.width = cw; this.bgCache.height = ch;
+    }
+    const c = this.bgCache.getContext('2d');
+    c.setTransform(S, 0, 0, S, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const g = c.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, theme.sky[0]); g.addColorStop(1, theme.sky[1]);
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    if (theme.star > 0) {
+      c.fillStyle = 'rgba(255,255,255,.75)';
+      for (let i = 0; i < theme.star; i++) {
+        const sx = (i * 137.5 + 40) % W;
+        const sy = (i * 71.3) % (H * 0.45);
+        const s = (i % 3 === 0) ? 2 : 1;
+        c.fillRect(sx, sy, s, s);
+      }
+    }
+    this.bgCacheTheme = theme.name;
+  },
+
+  drawBackground(theme) {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    if (this.bgCacheTheme !== theme.name) this.buildBgCache(theme);
+    ctx.drawImage(this.bgCache, 0, 0, W, H);
+    // 太阳/月亮
+    const camX = Game.state === 'menu' ? Game.time * 12 : Game.segments.length ? -(Game.player.x - W * CONFIG.player.anchorX) : 0;
+    const sunX = ((260 - camX * 0.02) % (W + 300) + W + 300) % (W + 300) - 150;
+    ctx.save();
+    ctx.fillStyle = theme.sun; ctx.globalAlpha = 0.9;
+    ctx.beginPath(); ctx.arc(sunX, 96, 38, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.18;
+    ctx.beginPath(); ctx.arc(sunX, 96, 64, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+
+    // 远景山脉（视差 0.08）
+    const off1 = -(Game.player.x * 0.08) % 240;
+    ctx.fillStyle = theme.far;
+    ctx.beginPath(); ctx.moveTo(-240, H);
+    for (let i = -1; i < Math.ceil(W / 240) + 2; i++) {
+      const bx = i * 240 + off1;
+      ctx.lineTo(bx, H * 0.62); ctx.lineTo(bx + 120, H * 0.42); ctx.lineTo(bx + 240, H * 0.62);
+    }
+    ctx.lineTo(W + 240, H); ctx.closePath(); ctx.fill();
+
+    // 中景建筑（视差 0.22）
+    const off2 = -(Game.player.x * 0.22) % 160;
+    ctx.fillStyle = theme.mid;
+    for (let i = -1; i < Math.ceil(W / 160) + 2; i++) {
+      const bx = i * 160 + off2;
+      const bh = 90 + ((i * 53) % 5) * 26;
+      ctx.fillRect(bx, H * 0.72 - bh, 110, bh + 40);
+    }
+
+    // 近景装饰（视差 0.45）
+    const off3 = -(Game.player.x * 0.45) % 200;
+    ctx.fillStyle = theme.near;
+    for (let i = -1; i < Math.ceil(W / 200) + 2; i++) {
+      const bx = i * 200 + off3;
+      ctx.fillRect(bx, H * 0.86 - 46, 26, 60);
+      ctx.fillRect(bx + 60, H * 0.86 - 30, 18, 44);
+    }
+  },
+
+  draw() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    const theme = Game.theme();
+    const S = this.viewScale;
+    ctx.setTransform(S, 0, 0, S, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    // 屏幕震动
+    if (CONFIG.effect.shakeEnabled && Game.shake > 0.1) {
+      ctx.translate(rand(-Game.shake, Game.shake), rand(-Game.shake, Game.shake));
+    }
+
+    this.drawBackground(theme);
+
+    if (Game.state === 'playing' || Game.state === 'paused' || Game.state === 'over') {
+      World.draw();
+      Entities.draw();
+      this.drawPlayer();
+      Particles.draw();
+      this.drawHUD();
+      if (Game.state === 'playing') this.drawGuide();
+    }
+
+    ctx.setTransform(S, 0, 0, S, 0, 0);
+    UI.begin();
+
+    // 游戏进行中的屏幕虚拟按键（面板按钮在其后注册，因此命中优先级更高）
+    if (Game.state === 'playing') this.drawTouchControls();
+
+    if (Game.state === 'menu') this.drawMenu();
+    else if (Game.state === 'paused') this.drawPausePanel();
+    else if (Game.state === 'over') this.drawOverPanel();
+    else if (Game.state === 'shop') this.drawShop();
+
+    // 受击闪白
+    if (Game.flash > 0.01) {
+      ctx.fillStyle = `rgba(255,255,255,${Game.flash * 0.5})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  },
+
+  // 左下 = 跳跃，右下 = 滑铲；仅在游戏进行中显示
+  drawTouchControls() {
+    const W = CONFIG.screen.width, H = CONFIG.screen.height;
+    const t = CONFIG.touch;
+    const r = t.buttonRadius;
+    const cy = H - r - t.marginBottom;
+    UI.circleButton(t.marginX + r, cy, r, 'jump',
+      () => { Input.jumpQueued = true; }, { color: '#FFB020' });
+    UI.circleButton(W - t.marginX - r, cy, r, 'slide',
+      () => { Input.slideQueued = true; }, { color: '#3DA5FF' });
+  },
+
+  drawPlayer() {
+    const ctx = this.ctx, p = Game.player;
+    const skin = Save.currentSkin();
+    const sx = CONFIG.screen.width * CONFIG.player.anchorX;
+    const h = p.sliding ? CONFIG.player.slideHeight : CONFIG.player.height;
+    const w = p.sliding ? CONFIG.player.width + 8 : CONFIG.player.width;
+    const sy = p.y + (p.h - h);
+
+    const sq = p.squash;
+    const drawW = w * (2 - sq), drawH = h * sq;
+    const dx = sx + (w - drawW) / 2, dy = sy + (h - drawH);
+    // 等比基准：滑铲时身体变宽变矮，五官四肢必须跟着缩小才不失调
+    const base = Math.min(drawW, drawH * 0.74);
+
+    ctx.save();
+
+    // 冲刺拖影：复用同一个身体形状，逐层缩小后退
+    if (Game.effects.dash > 0) {
+      ctx.globalAlpha = 0.20;
+      for (let i = 1; i <= 3; i++) {
+        const tw = drawW * (1 - i * 0.12), th = drawH * (1 - i * 0.10);
+        drawDinoBody(ctx, dx - i * 22, dy + (drawH - th), tw, th, skin);
+      }
+      ctx.globalAlpha = 1;
+    }
+    // 无敌闪烁
+    if (p.invincible > 0 && Math.floor(p.invincible * 14) % 2 === 0) ctx.globalAlpha = 0.35;
+
+    // 躯干随步频轻微上下起伏（频率取步频的两倍：每条腿各蹬一次）
+    const bob = (!p.sliding && p.onGround) ? Math.sin(p.runPhase * 2) * drawH * 0.022 : 0;
+    const L = dinoLayout(dx, dy + bob, drawW, drawH);
+
+    // 关节支点：髋在后下、肩在前上
+    const hipX = L.bodyCx + L.bodyRx * 0.10, hipY = L.bodyCy + L.bodyRy * 0.45;
+    const shoX = L.bodyCx + L.bodyRx * 0.58, shoY = L.bodyCy - L.bodyRy * 0.28;
+    const legLen = drawH * 0.28, stride = base * 0.30, lift = drawH * 0.13;
+    const armLen = base * 0.26, armStride = base * 0.24;
+
+    // 一条腿：脚走椭圆轨迹，抬腿(-sin>0)时离地、前半程贴地后蹬
+    const drawLeg = (ph, front) => {
+      const fx = hipX + Math.cos(ph) * stride;
+      const fy = hipY + legLen - Math.max(0, -Math.sin(ph)) * lift;
+      const col = front ? skin.body : skin.bodyDeep;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = base * 0.15;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(hipX, hipY); ctx.lineTo(fx, fy); ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(fx + base * 0.05, fy, base * 0.13, base * 0.060, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = skin.toe;
+      for (let t = 0; t < 3; t++) {
+        ctx.beginPath();
+        ctx.arc(fx + base * 0.14 + t * base * 0.05, fy + base * 0.022, base * 0.026, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    // 一条手臂：前后摆臂，与同侧腿反相
+    const drawArm = (ph, front) => {
+      const hx = shoX + Math.cos(ph) * armStride;
+      const hy = shoY + Math.sin(ph) * armLen * 0.5;
+      const col = front ? skin.body : skin.bodyDeep;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = base * 0.11;
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(shoX, shoY); ctx.lineTo(hx, hy); ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(hx, hy, base * 0.075, base * 0.065, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = skin.toe;
+      for (let t = 0; t < 3; t++) {
+        ctx.beginPath();
+        ctx.arc(hx + base * 0.05 + t * base * 0.045, hy + base * 0.028, base * 0.024, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    // 远侧肢体（先画，落在躯干后方）
+    if (p.sliding) {
+      drawLeg(Math.PI * 1.06, false);            // 滑铲：双腿向后拖出流线感
+      drawArm(Math.PI * 1.10, false);
+    } else if (p.onGround) {
+      drawLeg(p.runPhase + Math.PI, false);      // 跑步循环：两腿相位差 π
+      drawArm(p.runPhase + Math.PI, false);
+    } else {
+      drawLeg(Math.PI * 0.78, false);            // 腾空：后腿向后收起
+      drawArm(Math.PI * 0.85, false);
+    }
+
+    // 身体本体（侧面躯干 + 渐变 + 侧腹白斑 + 光影）
+    drawDinoBody(ctx, dx, dy + bob, drawW, drawH, skin);
+
+    // 近侧肢体（后画，压在躯干前方）
+    if (p.sliding) {
+      drawLeg(Math.PI * 0.94, true);
+      drawArm(Math.PI * 1.00, true);
+    } else if (p.onGround) {
+      drawLeg(p.runPhase, true);
+      drawArm(p.runPhase, true);
+    } else {
+      drawLeg(-0.15, true);                      // 腾空：前腿向前伸展准备落地
+      drawArm(-0.30, true);
+    }
+
+    const open = Game.blinkOpen;
+    const erx = base * 0.155;
+    const ex = L.headCx + L.headRx * 0.34, ey = L.headCy - L.headRy * 0.12;
+
+    // 远侧眼：只露出一小点，交代侧面透视
+    ctx.beginPath();
+    ctx.ellipse(ex - base * 0.085, ey - base * 0.005, erx * 0.44, erx * 0.46 * open, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF'; ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(ex - base * 0.085, ey - base * 0.005, erx * 0.34, erx * 0.36 * open, 0, 0, Math.PI * 2);
+    ctx.fillStyle = skin.eye; ctx.fill();
+
+    // 主眼：白眼球 → 虹膜 → 瞳孔 → 高光（视线略微向前）
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, erx, erx * 1.06 * open, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF'; ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(ex + erx * 0.10, ey, erx * 0.78, erx * 0.82 * open, 0, 0, Math.PI * 2);
+    ctx.fillStyle = skin.eye; ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(ex + erx * 0.14, ey, erx * 0.44, erx * 0.48 * open, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#181818'; ctx.fill();
+    ctx.beginPath();
+    ctx.arc(ex - erx * 0.26, ey - erx * 0.34 * open, erx * 0.24 * open + 0.3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill();
+
+    // 鼻孔
+    ctx.beginPath();
+    ctx.ellipse(L.headCx + L.headRx * 0.80, L.headCy + L.headRy * 0.34,
+                base * 0.028, base * 0.022, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(120,70,25,.45)';
+    ctx.fill();
+
+    // 嘴：侧面的一条小弧线
+    ctx.beginPath();
+    ctx.moveTo(L.headCx + L.headRx * 0.50, L.headCy + L.headRy * 0.56);
+    ctx.quadraticCurveTo(L.headCx + L.headRx * 0.74, L.headCy + L.headRy * 0.66,
+                         L.headCx + L.headRx * 0.92, L.headCy + L.headRy * 0.52);
+    ctx.strokeStyle = 'rgba(140,80,25,.5)';
+    ctx.lineWidth = Math.max(1, base * 0.042);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.restore();
+
+    // 护盾环
+    if (Game.effects.shield > 0) {
+      ctx.save();
+      const scx = sx + w / 2, scy = sy + h / 2;
+      const pulse = 1 + Math.sin(Game.time * 8) * 0.05;
+      ctx.strokeStyle = 'rgba(61,220,132,.95)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(scx, scy, h * 0.75 * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = 'rgba(61,220,132,.35)'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(scx, scy, h * 0.75 * pulse, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+    // 磁铁光环
+    if (Game.effects.magnet > 0) {
+      ctx.save();
+      const scx = sx + w / 2, scy = sy + h / 2;
+      ctx.strokeStyle = 'rgba(255,216,77,.35)'; ctx.lineWidth = 2;
+      ctx.setLineDash([6, 8]); ctx.lineDashOffset = -Game.time * 40;
+      ctx.beginPath(); ctx.arc(scx, scy, CONFIG.powerups.magnet.radius, 0, Math.PI * 2);
+      ctx.stroke(); ctx.restore();
+    }
+  },
+
+  drawHUD() {
+    const ctx = this.ctx, W = CONFIG.screen.width;
+    ctx.save();
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+
+    // 血量
+    for (let i = 0; i < CONFIG.player.maxHp; i++) {
+      const x = 22 + i * 30, y = 26, s = 11;
+      const alive = i < Game.player.hp;
+      ctx.beginPath();
+      ctx.moveTo(x, y + s * 0.35);
+      ctx.bezierCurveTo(x, y - s * 0.1, x - s, y + s * 0.15, x, y + s);
+      ctx.bezierCurveTo(x + s, y + s * 0.15, x, y - s * 0.1, x, y + s * 0.35);
+      ctx.closePath();
+      ctx.fillStyle = alive ? '#FF4D4D' : 'rgba(255,255,255,.16)';
+      ctx.fill();
+      if (alive) { ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+    }
+
+    // 距离 / 阶段
+    ctx.textAlign = 'center';
+    ctx.font = '700 26px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(`${Math.floor(Game.distance)} m`, W / 2, 28);
+    ctx.font = '600 13px "PingFang SC",sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,.7)';
+    ctx.fillText(`第 ${Game.stageIndex + 1} 阶段 · ${Game.theme().name}`, W / 2, 50);
+
+    // 得分 / 金币
+    ctx.textAlign = 'right';
+    ctx.font = '700 20px "PingFang SC",sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(`${Game.score}`, W - 22, 24);
+    ctx.font = '600 14px "PingFang SC",sans-serif';
+    ctx.fillStyle = '#FFD84D';
+    ctx.fillText(`◉ ${Game.runCoins}`, W - 22, 46);
+
+    // 道具计时条
+    const actives = [
+      ['magnet', '磁铁', '#FFD84D', CONFIG.powerups.magnet.duration],
+      ['shield', '护盾', '#3DDC84', CONFIG.powerups.shield.duration],
+      ['dash',   '冲刺', '#FF7A3D', CONFIG.powerups.dash.duration],
+      ['double', '双倍', '#3DA5FF', CONFIG.powerups.double.duration],
+    ].filter(a => Game.effects[a[0]] > 0);
+
+    actives.forEach((a, i) => {
+      const bw = 96, bh = 22, x = 22, y = 66 + i * (bh + 8);
+      roundRect(ctx, x, y, bw, bh, 6);
+      ctx.fillStyle = 'rgba(14,26,43,.55)'; ctx.fill();
+      const ratio = clamp(Game.effects[a[0]] / a[3], 0, 1);
+      ctx.save();
+      roundRect(ctx, x, y, bw, bh, 6); ctx.clip();
+      ctx.fillStyle = a[2]; ctx.globalAlpha = 0.85;
+      ctx.fillRect(x, y, bw * ratio, bh);
+      ctx.restore();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '600 13px "PingFang SC",sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${a[1]} ${Game.effects[a[0]].toFixed(1)}s`, x + 8, y + bh / 2 + 1);
+    });
+    ctx.restore();
+  },
+
+  drawGuide() {
+    if (Game.guideTimer <= 0) return;
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    const a = clamp(Game.guideTimer, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '600 18px "PingFang SC",sans-serif';
+    ctx.fillStyle = 'rgba(14,26,43,.6)';
+    roundRect(ctx, W / 2 - 210, H - 96, 420, 52, 12); ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('左下键 跳跃（空中再按一次二段跳）   右下键 滑铲', W / 2, H - 70);
+    ctx.restore();
+  },
+
+  panel(x, y, w, h) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,14,26,.72)';
+    ctx.fillRect(0, 0, CONFIG.screen.width, CONFIG.screen.height);
+    ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30;
+    roundRect(ctx, x, y, w, h, 18);
+    ctx.fillStyle = 'rgba(20,32,54,.96)'; ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.restore();
+  },
+
+  drawMenu() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+    const float = Math.sin(Game.time * 2) * 6;
+    ctx.font = '700 64px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = 'rgba(255,122,61,.6)'; ctx.shadowBlur = 24;
+    ctx.fillText('无限跑酷', W / 2, H * 0.26 + float);
+    ctx.shadowBlur = 0;
+    ctx.font = '600 15px "PingFang SC",sans-serif';
+    ctx.fillStyle = '#FFD84D';
+    ctx.fillText('越跑越快 · 吃金币 · 解锁皮肤 · 冲击纪录', W / 2, H * 0.26 + 52 + float);
+
+    // 记录条
+    ctx.font = '600 17px "PingFang SC",sans-serif';
+    ctx.fillStyle = '#E8EEF7';
+    ctx.fillText(`最高分 ${Save.data.best}    最远 ${Math.floor(Save.data.bestDistance)} m    金币 ${Save.data.coins}`, W / 2, H * 0.44);
+
+    const bw = 240, bh = 54, cx = W / 2 - bw / 2;
+    UI.button(cx, H * 0.50, bw, bh, '开始游戏', () => Game.startRun(), { font: 22 });
+    UI.button(cx, H * 0.50 + 68, bw, bh, '皮肤商店', () => { Game.state = 'shop'; }, { color: '#3DA5FF', font: 20 });
+
+    ctx.font = '400 13px "PingFang SC",sans-serif';
+    ctx.fillStyle = '#9AA7B8';
+    ctx.fillText('空格/↑ 跳跃（二段跳） · ↓ 滑铲 · ESC 暂停 · 回车快速开始', W / 2, H - 40);
+    ctx.restore();
+  },
+
+  drawPausePanel() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    this.panel(W / 2 - 190, H / 2 - 150, 380, 300);
+    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 32px "PingFang SC",sans-serif'; ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('已暂停', W / 2, H / 2 - 108);
+    ctx.font = '600 15px "PingFang SC",sans-serif'; ctx.fillStyle = '#9AA7B8';
+    ctx.fillText(`距离 ${Math.floor(Game.distance)} m · 得分 ${Game.score} · 金币 ${Game.runCoins}`, W / 2, H / 2 - 68);
+    UI.button(W / 2 - 110, H / 2 - 34, 220, 48, '继续游戏', () => { Game.state = 'playing'; });
+    UI.button(W / 2 - 110, H / 2 + 26, 220, 48, '重新开始', () => Game.startRun(), { color: '#FFB020' });
+    UI.button(W / 2 - 110, H / 2 + 86, 220, 48, '返回菜单', () => { Game.state = 'menu'; }, { color: '#3DA5FF' });
+    ctx.restore();
+  },
+
+  drawOverPanel() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    this.panel(W / 2 - 210, H / 2 - 190, 420, 380);
+    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 34px "PingFang SC",sans-serif'; ctx.fillStyle = '#FF4D4D';
+    ctx.fillText(Game.deathReason === 'fall' ? '掉进坑里了！' : '体力耗尽！', W / 2, H / 2 - 148);
+
+    if (Game.newRecord) {
+      ctx.font = '700 20px "PingFang SC",sans-serif'; ctx.fillStyle = '#FFD84D';
+      ctx.fillText('★ 新纪录 ★', W / 2, H / 2 - 108);
+    }
+
+    const rows = [
+      ['本局得分', `${Game.score}`],
+      ['跑出距离', `${Math.floor(Game.distance)} m`],
+      ['收集金币', `${Game.runCoins}`],
+      ['历史最高', `${Save.data.best}`],
+    ];
+    rows.forEach((r, i) => {
+      const y = H / 2 - 70 + i * 34;
+      ctx.textAlign = 'left'; ctx.font = '600 16px "PingFang SC",sans-serif'; ctx.fillStyle = '#9AA7B8';
+      ctx.fillText(r[0], W / 2 - 150, y);
+      ctx.textAlign = 'right'; ctx.fillStyle = '#FFFFFF'; ctx.font = '700 18px "PingFang SC",sans-serif';
+      ctx.fillText(r[1], W / 2 + 150, y);
+    });
+
+    ctx.textAlign = 'center';
+    UI.button(W / 2 - 190, H / 2 + 84, 180, 48, '再来一局', () => Game.startRun(), { font: 20 });
+    UI.button(W / 2 + 10, H / 2 + 84, 180, 48, '皮肤商店', () => { Game.state = 'shop'; }, { color: '#3DA5FF', font: 20 });
+    UI.button(W / 2 - 110, H / 2 + 144, 220, 44, '返回菜单', () => { Game.state = 'menu'; }, { color: '#FFB020' });
+    ctx.restore();
+  },
+
+  drawShop() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    this.panel(W / 2 - 380, H / 2 - 230, 760, 460);
+    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 30px "PingFang SC",sans-serif'; ctx.fillStyle = '#FFFFFF';
+    ctx.fillText('皮肤商店', W / 2, H / 2 - 188);
+    ctx.font = '600 16px "PingFang SC",sans-serif'; ctx.fillStyle = '#FFD84D';
+    ctx.fillText(`持有金币：${Save.data.coins}`, W / 2, H / 2 - 152);
+
+    const skins = CONFIG.shop.skins;
+    const cols = 3, cw = 220, ch = 120, gx = 20, gy = 22;
+    const startX = W / 2 - (cols * cw + (cols - 1) * gx) / 2;
+    const startY = H / 2 - 122;
+
+    skins.forEach((s, i) => {
+      const col = i % cols, row = Math.floor(i / cols);
+      const x = startX + col * (cw + gx), y = startY + row * (ch + gy);
+      const owned = Save.data.unlocked.includes(s.id);
+      const using = Save.data.skin === s.id;
+
+      roundRect(ctx, x, y, cw, ch, 14);
+      ctx.fillStyle = using ? 'rgba(61,165,255,.22)' : 'rgba(255,255,255,.06)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = using ? '#3DA5FF' : (owned ? 'rgba(61,220,132,.6)' : 'rgba(255,255,255,.12)');
+      ctx.stroke();
+
+      // 皮肤预览：复用游戏内同款侧面造型，取静态站姿方便对比配色
+      ctx.save();
+      const pw = 46, ph = 58, px0 = x + 12, py0 = y + 18;
+      const pbase = Math.min(pw, ph * 0.74);
+      const PL = dinoLayout(px0, py0, pw, ph);
+      const phipX = PL.bodyCx + PL.bodyRx * 0.10, phipY = PL.bodyCy + PL.bodyRy * 0.45;
+
+      const drawStaticLeg = (dir, front) => {
+        const fx = phipX + dir * pbase * 0.17, fy = phipY + ph * 0.28;
+        const col = front ? s.body : s.bodyDeep;
+        ctx.strokeStyle = col; ctx.lineWidth = pbase * 0.15; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(phipX, phipY); ctx.lineTo(fx, fy); ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(fx + pbase * 0.05, fy, pbase * 0.13, pbase * 0.060, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = s.toe;
+        for (let t = 0; t < 3; t++) {
+          ctx.beginPath();
+          ctx.arc(fx + pbase * 0.14 + t * pbase * 0.05, fy + pbase * 0.022, pbase * 0.026, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      };
+      drawStaticLeg(-1, false);
+      drawDinoBody(ctx, px0, py0, pw, ph, s);
+      drawStaticLeg(1, true);
+
+      const perx = pbase * 0.155;
+      const pex = PL.headCx + PL.headRx * 0.34, pey = PL.headCy - PL.headRy * 0.12;
+      ctx.beginPath(); ctx.ellipse(pex, pey, perx, perx * 1.06, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF'; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(pex + perx * 0.10, pey, perx * 0.78, perx * 0.82, 0, 0, Math.PI * 2);
+      ctx.fillStyle = s.eye; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(pex + perx * 0.14, pey, perx * 0.44, perx * 0.48, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#181818'; ctx.fill();
+      ctx.beginPath(); ctx.arc(pex - perx * 0.26, pey - perx * 0.34, perx * 0.24, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill();
+      ctx.restore();
+
+      ctx.textAlign = 'left';
+      ctx.font = '700 17px "PingFang SC",sans-serif'; ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(s.name, x + 62, y + 34);
+      ctx.font = '600 13px "PingFang SC",sans-serif'; ctx.fillStyle = '#9AA7B8';
+      ctx.fillText(owned ? (using ? '使用中' : '已解锁') : `价格 ${s.price}`, x + 62, y + 56);
+
+      if (!owned) {
+        const afford = Save.data.coins >= s.price;
+        UI.button(x + 62, y + 70, 130, 34, afford ? '解锁' : '金币不足',
+          () => { Save.data.coins -= s.price; Save.data.unlocked.push(s.id); Save.data.skin = s.id; Save.save(); },
+          { disabled: !afford, font: 15, color: '#FFB020' });
+      } else if (!using) {
+        UI.button(x + 62, y + 70, 130, 34, '使用',
+          () => { Save.data.skin = s.id; Save.save(); }, { font: 15, color: '#3DA5FF' });
+      } else {
+        ctx.font = '600 14px "PingFang SC",sans-serif'; ctx.fillStyle = '#3DDC84';
+        ctx.fillText('✓ 当前使用中', x + 62, y + 88);
+      }
+    });
+
+    ctx.textAlign = 'center';
+    UI.button(W / 2 - 90, H / 2 + 176, 180, 46, '返回菜单', () => { Game.state = 'menu'; }, { color: '#FF7A3D' });
+    ctx.restore();
+  },
+};
+
+/* ==========================================================================
+ *  9. 世界模块：地形随机生成（平台 + 坑洞交替，高度变化必跨坑，保证可通过）
+ * ========================================================================== */
+const World = {
+  lastY: CONFIG.world.groundY,   // 上一段平台的高度，用于「不生成坑时保持同高」
+
+  ensure() {
+    const need = Game.player.x + CONFIG.screen.width * 2.2;
+    let guard = 0;
+    while (Game.worldEndX < need && guard++ < 12) this.genPlatform();
+    // 回收离开屏幕的地形段
+    const cut = Game.player.x - CONFIG.screen.width * 0.6;
+    while (Game.segments.length > 2 && Game.segments[0].x1 < cut) Game.segments.shift();
+  },
+
+  genPlatform() {
+    const w = CONFIG.world;
+    const diff = Game.difficulty();
+    const startX = Game.worldEndX;
+    const len = rand(w.platformMinLen, w.platformMaxLen);
+
+    // 坑的出现频率随难度增加：前期大多是连续平地，后期几乎每段一坑
+    const pitChance = lerp(w.pitChanceStart, w.pitChanceEnd, diff);
+    const makePit = Math.random() < pitChance;
+
+    // 高度变化只在「有坑相隔」时发生，保证不出现跳不上去的台阶
+    const y = makePit ? w.groundY + pick(w.levelOffsets) : this.lastY;
+
+    // 与上一段同高且紧邻时直接拼接（只在没有坑时拼接，避免把坑吞掉）
+    const last = Game.segments[Game.segments.length - 1];
+    if (!makePit && last && last.y === y && Math.abs(last.x1 - startX) < 1) last.x1 = startX + len;
+    else Game.segments.push({ x0: startX, x1: startX + len, y });
+
+    Entities.populate(startX, startX + len, y);
+    Game.worldEndX = startX + len;
+    this.lastY = y;
+
+    if (makePit) {
+      const pitMax = lerp(w.pitMaxWidth, w.pitMaxLimit, diff);
+      Game.worldEndX += rand(w.pitMinWidth, pitMax);
+    }
+  },
+
+  groundAt(x) {
+    for (let i = 0; i < Game.segments.length; i++) {
+      const s = Game.segments[i];
+      if (x >= s.x0 && x < s.x1) return s.y;
+    }
+    return null;
+  },
+
+  camX() { return Game.player.x - CONFIG.screen.width * CONFIG.player.anchorX; },
+
+  draw() {
+    const ctx = Render.ctx, theme = Game.theme(), H = CONFIG.screen.height;
+    const cam = this.camX();
+    for (let i = 0; i < Game.segments.length; i++) {
+      const s = Game.segments[i];
+      const sx = s.x0 - cam, ex = s.x1 - cam;
+      if (ex < -20 || sx > CONFIG.screen.width + 20) continue;
+      const w = ex - sx;
+      // 土层
+      const g = ctx.createLinearGradient(0, s.y, 0, H);
+      g.addColorStop(0, theme.groundDeep); g.addColorStop(1, '#0B1220');
+      ctx.fillStyle = g;
+      ctx.fillRect(sx, s.y, w, H - s.y);
+      // 草皮顶面
+      ctx.fillStyle = theme.ground;
+      ctx.fillRect(sx, s.y, w, 10);
+      ctx.fillStyle = 'rgba(255,255,255,.25)';
+      ctx.fillRect(sx, s.y, w, 3);
+      // 边缘提示
+      ctx.fillStyle = 'rgba(0,0,0,.35)';
+      ctx.fillRect(sx, s.y + 10, 4, H - s.y);
+      ctx.fillRect(ex - 4, s.y + 10, 4, H - s.y);
+      // 纹理短线
+      ctx.fillStyle = 'rgba(255,255,255,.06)';
+      for (let t = Math.floor(s.x0 / 40) * 40; t < s.x1; t += 40) {
+        ctx.fillRect(t - cam, s.y + 26, 18, 3);
+      }
+    }
+  },
+};
+
+/* ==========================================================================
+ *  10. 实体绘制 + 地图填充
+ * ========================================================================== */
+const Entities = {
+  // 在一段平台上填充金币、障碍、道具
+  populate(x0, x1, groundY) {
+    const c = CONFIG.coin, ob = CONFIG.obstacle, pu = CONFIG.powerups;
+
+    // 金币串
+    let cx = Math.max(Game.nextCoinX, x0 + 40);
+    while (cx < x1 - 60) {
+      const count = randInt(c.clusterMin, c.clusterMax);
+      const arc = Math.random() < c.arcChance;
+      const baseY = groundY - rand(40, 130);
+      for (let i = 0; i < count; i++) {
+        const ox = cx + i * rand(c.gapMin, c.gapMax);
+        if (ox > x1 - 20) break;
+        const oy = arc ? baseY - Math.sin((i / (count - 1)) * Math.PI) * 60 : baseY;
+        Game.coins.push({ x: ox, y: oy, r: c.radius, taken: false, phase: Math.random() * 6.28 });
+      }
+      cx += count * 42 + rand(c.spawnGapMin, c.spawnGapMax);
+    }
+    Game.nextCoinX = cx;
+
+    // 障碍：间隔随难度收紧
+    const diff = Game.difficulty();
+    const gapMin = lerp(ob.spawnGapMin, ob.minGap, diff);
+    const gapMax = Math.max(gapMin + 60, lerp(ob.spawnGapMax, ob.minGap + 160, diff));
+    let ox2 = Math.max(Game.nextObstacleX, x0 + 120);
+    while (ox2 < x1 - 120) {
+      const type = weightedPick(ob.types);
+      let o = null;
+      if (type === 'box') {
+        o = { type, x: ox2, y: groundY - ob.box.height, w: ob.box.width, h: ob.box.height };
+      } else if (type === 'spike') {
+        o = { type, x: ox2, y: groundY - ob.spike.height, w: ob.spike.width, h: ob.spike.height };
+      } else {
+        o = { type, x: ox2, y: groundY - ob.bar.bottomGap - ob.bar.height, w: ob.bar.width, h: ob.bar.height };
+      }
+      o.dead = false; o.hit = false;
+      Game.obstacles.push(o);
+      ox2 += rand(gapMin, gapMax);
+    }
+    Game.nextObstacleX = ox2;
+
+    // 道具：血越少，回血道具权重越高
+    const missing = CONFIG.player.maxHp - Game.player.hp;
+    const weights = Object.assign({}, pu.weights);
+    weights.heal = pu.weights.heal * (missing > 0 ? 1 + missing * 0.9 : 0.35);
+
+    let px = Math.max(Game.nextPowerX, x0 + 300);
+    while (px < x1 - 80) {
+      const type = weightedPick(weights);
+      Game.powerups.push({ type, x: px, y: groundY - rand(70, 160), r: 17, taken: false, bob: Math.random() * 6.28 });
+      px += rand(pu.spawnGapMin, pu.spawnGapMax);
+    }
+    Game.nextPowerX = px;
+  },
+
+  draw() {
+    const ctx = Render.ctx, cam = World.camX(), W = CONFIG.screen.width;
+
+    // 障碍
+    for (const o of Game.obstacles) {
+      if (o.dead) continue;
+      const sx = o.x - cam;
+      if (sx < -80 || sx > W + 80) continue;
+      ctx.save();
+      if (o.type === 'box') {
+        ctx.fillStyle = '#FF7A3D';
+        roundRect(ctx, sx, o.y, o.w, o.h, 6); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.25)';
+        ctx.fillRect(sx + 4, o.y + 4, o.w - 8, 6);
+        ctx.strokeStyle = 'rgba(0,0,0,.3)'; ctx.lineWidth = 2;
+        roundRect(ctx, sx, o.y, o.w, o.h, 6); ctx.stroke();
+      } else if (o.type === 'spike') {
+        ctx.fillStyle = '#FF4D4D';
+        ctx.beginPath();
+        const n = 3, sw = o.w / n;
+        for (let i = 0; i < n; i++) {
+          ctx.moveTo(sx + i * sw, o.y + o.h);
+          ctx.lineTo(sx + i * sw + sw / 2, o.y);
+          ctx.lineTo(sx + (i + 1) * sw, o.y + o.h);
+        }
+        ctx.closePath(); ctx.fill();
+      } else {
+        // 悬空横梁（需滑铲）
+        ctx.fillStyle = '#A78BFA';
+        roundRect(ctx, sx, o.y, o.w, o.h, 5); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.22)';
+        ctx.fillRect(sx + 4, o.y + 6, o.w - 8, 5);
+        ctx.fillStyle = '#FFD84D';
+        ctx.fillRect(sx, o.y + o.h - 6, o.w, 6);
+      }
+      ctx.restore();
+    }
+
+    // 金币
+    for (const c of Game.coins) {
+      if (c.taken) continue;
+      const sx = c.x - cam;
+      if (sx < -40 || sx > W + 40) continue;
+      const wobble = Math.abs(Math.cos(Game.time * 5 + c.phase));
+      ctx.save();
+      ctx.fillStyle = '#FFD84D';
+      ctx.beginPath();
+      ctx.ellipse(sx, c.y, c.r * (0.35 + wobble * 0.65), c.r, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.restore();
+    }
+
+    // 道具牌
+    for (const p of Game.powerups) {
+      if (p.taken) continue;
+      const sx = p.x - cam;
+      if (sx < -60 || sx > W + 60) continue;
+      const bob = Math.sin(Game.time * 3 + p.bob) * 6;
+      const style = Powerups.styleOf(p.type);
+      ctx.save();
+      ctx.shadowColor = style.color; ctx.shadowBlur = 16;
+      ctx.fillStyle = style.color;
+      ctx.beginPath(); ctx.arc(sx, p.y + bob, p.r, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.fillStyle = '#0E1A2B';
+      ctx.font = '700 15px "PingFang SC",sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(style.icon, sx, p.y + bob + 1);
+      ctx.restore();
+    }
+  },
+};
+
+/* ==========================================================================
+ *  11. 粒子与飘字
+ * ========================================================================== */
+const Particles = {
+  spawn(x, y, count, color, opt = {}) {
+    if (!CONFIG.effect.particleEnabled) return;
+    const spread = opt.spread || 160, up = opt.up || 120;
+    for (let i = 0; i < count; i++) {
+      if (Game.particles.length >= CONFIG.effect.maxParticles) Game.particles.shift();
+      Game.particles.push({
+        x, y,
+        vx: rand(-spread, spread) + (opt.vx || 0),
+        vy: rand(-up, up * 0.4) + (opt.vy || 0),
+        life: opt.life || rand(0.35, 0.8),
+        maxLife: 0,
+        size: rand(2.5, 6),
+        color,
+      });
+      Game.particles[Game.particles.length - 1].maxLife = Game.particles[Game.particles.length - 1].life;
+    }
+  },
+  text(x, y, str, color = '#FFFFFF') {
+    Game.texts.push({ x, y, text: str, life: 0.9, color });
+    if (Game.texts.length > 24) Game.texts.shift();
+  },
+  update(dt) {
+    for (let i = Game.particles.length - 1; i >= 0; i--) {
+      const p = Game.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { Game.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 900 * dt;
+    }
+    for (let i = Game.texts.length - 1; i >= 0; i--) {
+      const t = Game.texts[i];
+      t.life -= dt; t.y -= 42 * dt;
+      if (t.life <= 0) Game.texts.splice(i, 1);
+    }
+  },
+  draw() {
+    const ctx = Render.ctx, cam = World.camX();
+    for (const p of Game.particles) {
+      ctx.save();
+      ctx.globalAlpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - cam - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 18px "PingFang SC",sans-serif';
+    for (const t of Game.texts) {
+      ctx.globalAlpha = clamp(t.life / 0.9, 0, 1);
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x - cam, t.y);
+    }
+    ctx.restore();
+  },
+};
+
+/* ==========================================================================
+ *  12. 道具系统（磁铁 / 护盾 / 冲刺 / 双倍金币 / 回血）
+ * ========================================================================== */
+const Powerups = {
+  styleOf(type) {
+    const map = {
+      magnet: { color: '#FFD84D', icon: '磁', label: '磁铁' },
+      shield: { color: '#3DDC84', icon: '盾', label: '护盾' },
+      dash:   { color: '#FF7A3D', icon: '冲', label: '冲刺' },
+      double: { color: '#3DA5FF', icon: '×2', label: '双倍金币' },
+      heal:   { color: '#3DDC84', icon: '药', label: '回血' },
+    };
+    return map[type] || { color: '#FFFFFF', icon: '?', label: '道具' };
+  },
+
+  durationOf(type) {
+    const c = CONFIG.powerups;
+    switch (type) {
+      case 'magnet': return c.magnet.duration;
+      case 'shield': return c.shield.duration;
+      case 'dash':   return c.dash.duration;
+      case 'double': return c.double.duration;
+      case 'heal':   return 0;   // 即时生效，不进入计时
+      default: return 5;
+    }
+  },
+
+  collect(type, x, y) {
+    const st = this.styleOf(type);
+    Particles.spawn(x, y, 16, st.color, { spread: 200, up: 200, life: 0.6 });
+
+    // 回血：满血时改为加分
+    if (type === 'heal') {
+      if (Game.player.hp < CONFIG.player.maxHp) {
+        Game.player.hp = Math.min(CONFIG.player.maxHp, Game.player.hp + CONFIG.powerups.heal.amount);
+        Particles.text(x, y - 34, `+${CONFIG.powerups.heal.amount} 生命`, st.color);
+      } else {
+        Game.bonusScore += CONFIG.powerups.heal.bonusScore;
+        Particles.text(x, y - 34, `+${CONFIG.powerups.heal.bonusScore} 分`, '#FFD84D');
+      }
+      Audio2.power();
+      return;
+    }
+
+    Game.effects[type] = this.durationOf(type);
+    Particles.text(x, y - 34, st.label, st.color);
+    if (type === 'dash') Audio2.dash(); else Audio2.power();
+  },
+
+  update(dt) {
+    const p = Game.player;
+    const pr = { x: p.x, y: p.y, w: p.w, h: p.h };
+
+    // 拾取判定
+    for (const pu of Game.powerups) {
+      if (pu.taken) continue;
+      if (Math.abs(pu.x - (pr.x + pr.w / 2)) > 200) continue;
+      const box = { x: pu.x - pu.r, y: pu.y - pu.r, w: pu.r * 2, h: pu.r * 2 };
+      if (aabb(pr, box)) {
+        pu.taken = true;
+        this.collect(pu.type, pu.x, pu.y);
+      }
+    }
+
+    // 计时递减
+    for (const k in Game.effects) {
+      if (Game.effects[k] > 0) {
+        Game.effects[k] -= dt;
+        if (Game.effects[k] <= 0) {
+          Game.effects[k] = 0;
+          if (k === 'dash') Game.shake = Math.max(Game.shake, 6);
+        }
+      }
+    }
+  },
+};
+
+/* ==========================================================================
+ *  13. 碰撞与规则（掉坑即死 / 撞障碍扣血 / 护盾优先消耗 / 冲刺无敌撞飞）
+ * ========================================================================== */
+const Collisions = {
+  update(dt) {
+    const p = Game.player;
+    const pr = { x: p.x, y: p.y, w: p.w, h: p.h };
+
+    /* ---- 金币：磁铁吸附 + 收集 ---- */
+    const magnetOn = Game.effects.magnet > 0;
+    const mult = Game.effects.double > 0 ? CONFIG.powerups.double.multiplier : 1;
+    for (const c of Game.coins) {
+      if (c.taken) continue;
+      const dx = (p.x + p.w / 2) - c.x;
+      const dy = (p.y + p.h / 2) - c.y;
+      const dist = Math.hypot(dx, dy);
+      if (magnetOn && dist < CONFIG.powerups.magnet.radius) {
+        const pull = 520 * dt;
+        c.x += (dx / (dist || 1)) * pull;
+        c.y += (dy / (dist || 1)) * pull;
+      }
+      if (dist < c.r + p.w * 0.5) {
+        c.taken = true;
+        const gain = CONFIG.coin.value * mult;
+        Game.runCoins += gain;
+        Game.coinScore += CONFIG.coin.scoreValue * mult;
+        Particles.spawn(c.x, c.y, 6, '#FFD84D', { spread: 90, up: 90, life: 0.4 });
+        Audio2.coin();
+      }
+    }
+
+    /* ---- 障碍碰撞 ---- */
+    for (const o of Game.obstacles) {
+      if (o.dead) continue;
+      if (Math.abs(o.x - p.x) > 200) continue;
+      if (!aabb(pr, { x: o.x, y: o.y, w: o.w, h: o.h })) continue;
+
+      // 冲刺：无敌并撞飞障碍
+      if (Game.effects.dash > 0) {
+        o.dead = true;
+        Game.bonusScore += CONFIG.score.dashKill;
+        Particles.spawn(o.x + o.w / 2, o.y + o.h / 2, 14, '#FF7A3D', { spread: 260, up: 200, life: 0.5 });
+        Particles.text(o.x, o.y - 10, `+${CONFIG.score.dashKill}`, '#FF7A3D');
+        Game.shake = Math.max(Game.shake, 6);
+        continue;
+      }
+      // 无敌帧内不重复判定
+      if (p.invincible > 0) continue;
+
+      // 护盾优先：消耗护盾且不扣血
+      if (Game.effects.shield > 0) {
+        Game.effects.shield = 0;
+        p.invincible = CONFIG.player.invincibleDuration;
+        Game.shake = Math.max(Game.shake, CONFIG.effect.shakeOnHit * 0.6);
+        Particles.spawn(o.x + o.w / 2, o.y + o.h / 2, 18, '#3DDC84', { spread: 240, up: 220, life: 0.55 });
+        Particles.text(p.x + p.w / 2, p.y - 20, '护盾破碎', '#3DDC84');
+        Audio2.hit();
+        continue;
+      }
+
+      // 无护盾：扣一格血
+      p.hp -= 1;
+      p.invincible = CONFIG.player.invincibleDuration;
+      Game.shake = Math.max(Game.shake, CONFIG.effect.shakeOnHit);
+      Game.flash = 1;
+      Particles.spawn(p.x + p.w / 2, p.y + p.h / 2, 16, '#FF4D4D', { spread: 240, up: 220, life: 0.55 });
+      Particles.text(p.x + p.w / 2, p.y - 20, '-1', '#FF4D4D');
+      Audio2.hit();
+      if (p.hp <= 0) { Game.gameOver('hp'); return; }
+    }
+  },
+};
+
+/* ==========================================================================
+ *  14. 每帧逻辑更新（物理固定步长调用）
+ * ========================================================================== */
+
+// 结束滑铲并恢复站立碰撞盒。
+// 滑铲时 p.y 下移了 (height - slideHeight)，所以起身必须把 y 抬回去；
+// 若在半空中起身就会出现"向上瞬移"，因此只允许在落地时或起跳瞬间调用。
+function endSlide(p) {
+  if (!p.sliding) return;
+  p.sliding = false;
+  p.slideTimer = 0;
+  p.y -= CONFIG.player.height - CONFIG.player.slideHeight;
+  p.h = CONFIG.player.height;
+}
+
+function updatePlaying(dt) {
+  const p = Game.player;
+
+  // 前进与速度（越跑越快）
+  const speed = Game.currentSpeed();
+  p.x += speed * dt;
+  Game.distance = p.x / CONFIG.world.pixelsPerMeter;
+  Game.speed = lerp(CONFIG.world.baseSpeed, CONFIG.world.maxSpeed, Game.difficulty());
+  Game.score = Math.floor(Game.distance * CONFIG.score.perMeter) + Game.coinScore + Game.bonusScore;
+
+  // 阶段推进（每 metersPerStage 米换场景）
+  const targetStage = Math.floor(Game.distance / CONFIG.stage.metersPerStage);
+  if (targetStage > Game.stageIndex) {
+    Game.stageIndex = targetStage;
+    Particles.text(p.x + 60, CONFIG.world.groundY - 220, `进入 ${Game.theme().name}`, '#FFD84D');
+    Audio2.power();
+  }
+
+  // 输入：跳跃 / 二段跳
+  if (Input.consumeJump()) {
+    const maxJumps = 2;
+    // 滑铲中起跳：立刻恢复站立尺寸，否则滑铲计时在半空结束时会把角色瞬移
+    if (p.sliding) endSlide(p);
+    if (p.jumps < maxJumps) {
+      p.vy = p.jumps === 0 ? CONFIG.player.jumpVelocity : CONFIG.player.doubleJumpVelocity;
+      p.jumps++;
+      p.onGround = false;
+      p.squash = 0.78;
+      Audio2.jump();
+      Particles.spawn(p.x + p.w / 2, p.y + p.h, 6, 'rgba(255,255,255,.7)', { spread: 70, up: 60, life: 0.3 });
+    }
+  }
+
+  // 输入：滑铲
+  if (Input.consumeSlide()) {
+    if (!p.sliding && p.onGround) {
+      p.sliding = true;
+      p.slideTimer = CONFIG.player.slideDuration;
+      p.y += CONFIG.player.height - CONFIG.player.slideHeight;
+      p.h = CONFIG.player.slideHeight;
+      p.squash = 0.85;
+    }
+  }
+  if (p.sliding) {
+    p.slideTimer -= dt;
+    // 只在落地时起身：半空起身会瞬移，还可能一头撞进头顶的横梁
+    if (p.slideTimer <= 0 && p.onGround) endSlide(p);
+  }
+
+  // 重力（下落时额外加重，跳跃更利落不飘）
+  const g = CONFIG.player.gravity * (p.vy > 0 ? CONFIG.player.fallGravityMultiplier : 1);
+  p.vy += g * dt;
+  p.y += p.vy * dt;
+
+  // 地面碰撞（掉坑判定优先）
+  const gy = World.groundAt(p.x + p.w / 2);
+  if (gy !== null) {
+    if (p.vy >= 0 && p.y + p.h >= gy && p.y + p.h <= gy + Math.max(24, p.vy * dt + 12)) {
+      p.y = gy - p.h; p.vy = 0;
+      if (!p.onGround) { p.squash = 1.25; Particles.spawn(p.x + p.w / 2, gy, 5, 'rgba(255,255,255,.5)', { spread: 60, up: 40, life: 0.25 }); }
+      p.onGround = true; p.jumps = 0;
+    } else if (p.y + p.h < gy - 1) {
+      p.onGround = false;
+    }
+  }
+
+  // 掉出屏幕底部 = 掉坑即死（冲刺/无敌都不免疫掉坑）
+  if (p.y > CONFIG.screen.height + 60) { Game.gameOver('fall'); return; }
+
+  // 挤压恢复 / 跑步动画
+  p.squash = lerp(p.squash, 1, Math.min(1, dt * 12));
+  p.runPhase += dt * speed * 0.045;
+
+  // 计时器
+  if (p.invincible > 0) p.invincible -= dt;
+  if (Game.guideTimer > 0) Game.guideTimer -= dt;
+
+  World.ensure();
+  Powerups.update(dt);
+  Collisions.update(dt);
+  Particles.update(dt);
+
+  // 回收屏外实体
+  const cut = Game.player.x - CONFIG.screen.width * 0.8;
+  Game.coins = Game.coins.filter(c => !c.taken && c.x > cut);
+  Game.obstacles = Game.obstacles.filter(o => !o.dead && o.x > cut);
+  Game.powerups = Game.powerups.filter(pu => !pu.taken && pu.x > cut);
+}
+
+/* ==========================================================================
+ *  15. 主循环（固定步长物理 + 变步长渲染）
+ * ========================================================================== */
+const Loop = {
+  last: 0, acc: 0, step: 1 / 120,
+  frame(now) {
+    if (!this.last) this.last = now;
+    let delta = (now - this.last) / 1000;
+    this.last = now;
+    if (delta > 0.25) delta = 0.25;
+
+    Game.time += delta;
+    if (Game.shake > 0) Game.shake = Math.max(0, Game.shake - delta * 60);
+    if (Game.flash > 0) Game.flash = Math.max(0, Game.flash - delta * 3);
+
+    // 眨眼：闭合瞬间、睁开渐进，间隔随机才自然
+    // 属于纯视觉动画，不受物理步长影响，暂停/结算画面也应继续，避免卡在眯眼状态
+    if (Game.blinkOpen < 1) Game.blinkOpen = Math.min(1, Game.blinkOpen + delta * 8);
+    else if (Game.blinkTimer > 0) Game.blinkTimer -= delta;
+    else { Game.blinkOpen = 0.12; Game.blinkTimer = rand(2.2, 4.5); }
+
+    if (Game.state === 'playing') {
+      this.acc += delta;
+      let guard = 0;
+      while (this.acc >= this.step && guard++ < 8) { updatePlaying(this.step); this.acc -= this.step; }
+    } else {
+      this.acc = 0;
+    }
+
+    Render.draw();
+    requestAnimationFrame(this.frame.bind(this));
+  },
+};
+
+/* ==========================================================================
+ *  16. 启动
+ * ========================================================================== */
+Save.load();
+Render.init();
+Input.init();
+Render.resize();
+window.addEventListener('resize', () => Render.resize());
+// 旋转后浏览器视口尺寸不会立刻稳定，延迟一拍再量
+window.addEventListener('orientationchange', () => setTimeout(() => Render.resize(), 250));
+requestAnimationFrame(Loop.frame.bind(Loop));
+</script>
+</body>
+</html>
