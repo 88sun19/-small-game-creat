@@ -1741,9 +1741,12 @@ function updatePlaying(dt) {
   p.y += p.vy * dt;
 
   // 地面碰撞（掉坑判定优先）
+  // 只要本帧脚底越过了台面（且在下落），就判定为落地。
+  // 早期版本要求「超出量 <= 24px 或 vy*dt+12」，下落速度大、或贴着高台边缘起跳时
+  // 一帧内会越过这个窗口，角色就穿进台体继续下坠、最后被判掉坑。
   const gy = World.groundAt(p.x + p.w / 2);
   if (gy !== null) {
-    if (p.vy >= 0 && p.y + p.h >= gy && p.y + p.h <= gy + Math.max(24, p.vy * dt + 12)) {
+    if (p.vy >= 0 && p.y + p.h >= gy) {
       p.y = gy - p.h; p.vy = 0;
       if (!p.onGround) { p.squash = 1.25; Particles.spawn(p.x + p.w / 2, gy, 5, 'rgba(255,255,255,.5)', { spread: 60, up: 40, life: 0.25 }); }
       p.onGround = true; p.jumps = 0;
