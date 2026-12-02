@@ -21,7 +21,7 @@
 | 报告 04：落地判定穿透修复（跳上高台穿进台体掉坑） | 已完成（`424a251`） |
 | 迭代 1（报告 03 的 P0 全部项）：竖屏横屏引导、角色体积与脚下投影、场景前中后景层次、手感数值、屏幕虚拟按键与暂停/音效键、存档版本号 v2 与迁移 | 已完成（`c8e0258`） |
 | 报告 05：存档数值上限校验 | 已完成（`e926943`） |
-| 冒烟测试、契约测试、工具边界与调用记录 | 已完成，见第 3 节命令 |
+| 冒烟测试、契约测试、工具边界与调用记录 | 已完成（`937fdbe`） |
 | 报告 03 的 P1（新皮肤、每日词缀、商店详情大图）与 P2 | 未开始 |
 
 现在能跑的东西：菜单 → 开局 → 死亡结算 → 商店买皮肤 → 重开，整条主路径无报错；无头浏览器冒烟 10 项全过。
@@ -44,11 +44,13 @@ logs/tool-calls.jsonl   工具调用记录，只记时间/操作/参数摘要/�
 **命令**
 
 ```bash
-node tests/smoke.mjs          # 冒烟，需要本机装 Edge
-node tests/contract.test.mjs  # 契约，零依赖
-node tools/game-tool.mjs state            # 读状态，需 CDP 端口 9222 上有游戏页
-node tools/game-tool.mjs run --frames 900 # 跑一次循环
+node tests/smoke.mjs          # 冒烟 10 项，自带无头 Edge，本机需装 Edge（可用 EDGE_PATH 覆盖路径）
+node tests/contract.test.mjs  # 契约 22 项，纯 Node，不需要浏览器
+node tools/game-tool.mjs state            # 读状态：要求 9222 端口上有已加载 index.html 的调试实例
+node tools/game-tool.mjs run --frames 900 # 跑一次循环，上限 3600 帧
 ```
+
+工具的运行环境：需要先有一个开着 `index.html` 的调试浏览器（`--remote-debugging-port=9222`），没有则返回 `GAME_NOT_READY`；端口可用环境变量 `CDP_URL` 覆盖。拒绝类调用（越权路径、改分数、帧数越界）在参数校验阶段就返回，不触达页面。
 
 **数据约定**
 
