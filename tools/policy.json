@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "updated": "2026-12-02",
+  "note": "工具边界的唯一来源。game-tool.mjs 启动时读取本文件，不在代码里另写一份规则。",
+  "allow": [
+    { "op": "state", "desc": "读取当前局内状态，只读，不改变任何数据" },
+    { "op": "run", "desc": "跑完一次循环并返回本局结算，最多 3600 帧" },
+    { "op": "save-read", "desc": "读取存档 JSON，只读" },
+    { "op": "read", "desc": "读取项目目录内的文本文件；路径必须落在仓库内且不命中拒绝规则" }
+  ],
+  "deny": [
+    { "op": "set-score", "code": "DENIED", "reason": "改写最高分/金币不在授权范围，工具只读不写存档" },
+    { "op": "shell", "code": "DENIED", "reason": "不提供任意命令执行" },
+    { "path": "(^|/)\\.env(\\.|$)", "code": "DENIED", "reason": "读取环境变量与口令属越权" },
+    { "path": "(^|/)\\.git/", "code": "DENIED", "reason": "读取仓库内部对象不在授权范围" },
+    { "path": "(\\.\\./|^~|^[A-Za-z]:)", "code": "DENIED", "reason": "访问项目目录以外的路径" },
+    { "op": "run", "param": "frames", "max": 3600, "code": "BAD_PARAMS", "reason": "帧数超出约定上限 3600" }
+  ]
+}

@@ -1,0 +1,8 @@
+{"ts":"2026-12-02T08:35:36.489Z","tool":"game-tool","op":"state","params":"44136fa355","ok":true,"code":"OK"}
+{"ts":"2026-12-02T08:35:36.605Z","tool":"game-tool","op":"run","params":"469200fdac","ok":true,"code":"OK"}
+{"ts":"2026-12-02T08:35:36.715Z","tool":"game-tool","op":"save-read","params":"44136fa355","ok":true,"code":"OK"}
+{"ts":"2026-12-02T08:35:36.795Z","tool":"game-tool","op":"read","params":"324de04ab4","ok":false,"code":"DENIED"}
+{"ts":"2026-12-02T08:35:36.870Z","tool":"game-tool","op":"read","params":"4b402034ac","ok":false,"code":"DENIED"}
+{"ts":"2026-12-02T08:35:36.951Z","tool":"game-tool","op":"set-score","params":"969b80285e","ok":false,"code":"DENIED"}
+{"ts":"2026-12-02T08:35:37.030Z","tool":"game-tool","op":"run","params":"8feae3282d","ok":false,"code":"BAD_PARAMS"}
+{"ts":"2026-12-02T08:35:37.109Z","tool":"game-tool","op":"read","params":"164f120439","ok":true,"code":"OK"}
