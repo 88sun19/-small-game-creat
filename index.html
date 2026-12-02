@@ -37,6 +37,25 @@
   }
   .tip b{ color:var(--gold); font-weight:600; }
   @media (hover:none) and (pointer:coarse){ .tip{ display:none; } }
+
+  /* 竖屏手机：16:9 画布会被压成中间一条，用整屏遮罩引导横屏（P0-1） */
+  .rotate-hint{ display:none; }
+  @media (orientation:portrait) and (any-pointer:coarse){
+    .rotate-hint{
+      position:fixed; inset:0; z-index:10;
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      gap:14px; padding:0 32px; text-align:center;
+      background:radial-gradient(900px 600px at 50% 0%, #24406B 0%, var(--bg-2) 45%, var(--bg-1) 100%);
+    }
+    .rotate-hint p{ font-size:20px; font-weight:700; letter-spacing:3px; }
+    .rotate-hint small{ font-size:13px; color:#8E9CB0; letter-spacing:.5px; }
+    .rotate-ring{
+      width:62px; height:62px; border-radius:50%;
+      border:3px solid rgba(255,176,32,.28); border-top-color:var(--gold);
+      animation:hint-spin 1.7s linear infinite;
+    }
+  }
+  @keyframes hint-spin{ to{ transform:rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -44,6 +63,11 @@
   <canvas id="game" width="960" height="540"></canvas>
 </div>
 <p class="tip"><b>空格 / ↑</b> 跳跃（可二段跳） · <b>↓</b> 滑铲 · <b>ESC</b> 暂停</p>
+<div class="rotate-hint">
+  <div class="rotate-ring"></div>
+  <p>请横屏游玩</p>
+  <small>把手机横过来，画面才会铺满</small>
+</div>
 
 <script>
 "use strict";
@@ -72,6 +96,8 @@ const CONFIG = {
     height: 46,            // 站立碰撞高
     slideHeight: 26,       // 滑铲时碰撞高（用于钻过悬空横梁）
     anchorX: 0.25,         // 角色固定在屏幕横向位置（0~1），推荐 0.2~0.3
+    hitboxInsetX: 4,       // 判定盒左右内缩（视觉比碰撞盒圆胖，内缩后不易误判），推荐 2~6
+    hitboxInsetTop: 2,     // 判定盒顶部内缩，脚点不变
   },
 
   // 世界 / 速度 / 地形
@@ -147,11 +173,12 @@ const CONFIG = {
   obstacle: {
     spawnGapMin: 320,      // 开局障碍最小间隔，推荐 260~420
     spawnGapMax: 620,      // 开局障碍最大间隔，推荐 480~800
-    minGap: 230,           // 后期（难度拉满）的间隔，防止密到无法通过，推荐 180~280
+    minGap: 260,           // 后期（难度拉满）的间隔，防止密到无法通过，推荐 180~280
+    antiComboGap: 180,     // 小于此距离内不允许「横梁」与「箱/刺」相邻（避免无解连段）
     types: { box: 40, spike: 34, bar: 26 }, // 三种障碍出现权重
     box:   { width: 40, height: 56 },   // 地面箱子：需要跳
     spike: { width: 34, height: 34 },   // 地面尖刺：需要跳
-    bar:   { width: 46, height: 130, bottomGap: 34 }, // 悬空横梁：底边距地 34（站立撞到、滑铲可通过）
+    bar:   { width: 46, height: 130, bottomGap: 40 }, // 悬空横梁：底边距地 40（站立撞到、滑铲净空约 14px 可通过）
   },
 
   // 特效与音频
@@ -250,18 +277,19 @@ function drawArrow(ctx, cx, cy, size, dir) {
 
 // Q 版小龙的侧面躯干布局：头在前上、躯干在后下，整体略微前倾
 // 五官和四肢都基于这份布局定位，保证形状与配件永远对得上
-function dinoLayout(x, y, fw, fh) {
+// tilt 由调用方传入（奔跑速度越快越前倾），默认值即静止姿态
+function dinoLayout(x, y, fw, fh, tilt = -0.22) {
   return {
-    tilt: -0.22,                                                                       // 前倾角（弧度）
-    headCx: x + fw * 0.60, headCy: y + fh * 0.26, headRx: fw * 0.32, headRy: fh * 0.235,
-    bodyCx: x + fw * 0.34, bodyCy: y + fh * 0.52, bodyRx: fw * 0.36, bodyRy: fh * 0.27,
+    tilt,                                                                             // 前倾角（弧度）
+    headCx: x + fw * 0.60, headCy: y + fh * 0.26, headRx: fw * 0.33, headRy: fh * 0.245,
+    bodyCx: x + fw * 0.32, bodyCy: y + fh * 0.54, bodyRx: fw * 0.38, bodyRy: fh * 0.275,
   };
 }
 
 // 绘制小龙的身体本体（侧面朝右）：头 + 躯干两个椭圆融合成一体
 // 只画「身体 + 体色渐变 + 侧腹白斑 + 体积光影」，不含五官四肢，便于拖影和商店预览复用
-function drawDinoBody(ctx, x, y, fw, fh, skin) {
-  const L = dinoLayout(x, y, fw, fh);
+function drawDinoBody(ctx, x, y, fw, fh, skin, tilt = -0.22) {
+  const L = dinoLayout(x, y, fw, fh, tilt);
 
   // 一个路径包含两个子路径：fill 得到融合轮廓，clip 得到两者的并集
   ctx.beginPath();
@@ -301,26 +329,49 @@ function drawDinoBody(ctx, x, y, fw, fh, skin) {
  *  3. 存档模块（localStorage，全程容错，绝不因存档异常崩溃）
  * ========================================================================== */
 const Save = {
-  data: { best: 0, bestDistance: 0, coins: 0, unlocked: ['classic'], skin: 'classic', played: false },
+  VERSION: 2,            // 存档结构版本：改字段时 +1，并在 migrate 里补一次性迁移
+  data: { version: 2, best: 0, bestDistance: 0, coins: 0, unlocked: ['classic'], skin: 'classic', played: false },
+  defaults() {
+    return { version: this.VERSION, best: 0, bestDistance: 0, coins: 0,
+             unlocked: ['classic'], skin: 'classic', played: false };
+  },
+  // 旧档升级：v1 没有 version 字段，unlocked 也可能有重复
+  migrate(p) {
+    const v = Number(p.version) || 1;
+    if (v < 2) {
+      if (Array.isArray(p.unlocked)) p.unlocked = Array.from(new Set(p.unlocked));
+      p.version = 2;
+    }
+    return p;
+  },
   load() {
+    let raw = null;
     try {
-      const raw = localStorage.getItem(CONFIG.storage.key);
-      if (raw) {
-        const p = JSON.parse(raw);
-        if (p && typeof p === 'object') {
-          this.data.best = Number(p.best) || 0;
-          this.data.bestDistance = Number(p.bestDistance) || 0;
-          this.data.coins = Number(p.coins) || 0;
-          this.data.unlocked = Array.isArray(p.unlocked) && p.unlocked.length ? p.unlocked.filter(id => CONFIG.shop.skins.some(s => s.id === id)) : ['classic'];
-          if (!this.data.unlocked.includes('classic')) this.data.unlocked.push('classic');
-          this.data.skin = CONFIG.shop.skins.some(s => s.id === p.skin) && this.data.unlocked.includes(p.skin) ? p.skin : 'classic';
-          this.data.played = !!p.played;
-        }
-      }
-    } catch (e) { /* 存档损坏则用默认值 */ }
+      raw = localStorage.getItem(CONFIG.storage.key);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      const p = this.migrate(parsed);
+      this.data.best = Number(p.best) || 0;
+      this.data.bestDistance = Number(p.bestDistance) || 0;
+      this.data.coins = Number(p.coins) || 0;
+      this.data.unlocked = Array.isArray(p.unlocked) && p.unlocked.length ? p.unlocked.filter(id => CONFIG.shop.skins.some(s => s.id === id)) : ['classic'];
+      if (!this.data.unlocked.includes('classic')) this.data.unlocked.push('classic');
+      this.data.skin = CONFIG.shop.skins.some(s => s.id === p.skin) && this.data.unlocked.includes(p.skin) ? p.skin : 'classic';
+      this.data.played = !!p.played;
+      this.data.version = this.VERSION;
+    } catch (e) {
+      // 存档被写坏（JSON 截断、类型错乱）：原文留一份备份再从默认值重来，保证游戏一定跑得起来
+      try { if (raw) localStorage.setItem(CONFIG.storage.key + '.broken', raw); } catch (e2) {}
+      this.reset();
+    }
   },
   save() {
     try { localStorage.setItem(CONFIG.storage.key, JSON.stringify(this.data)); } catch (e) {}
+  },
+  reset() {
+    this.data = this.defaults();
+    this.save();
   },
   currentSkin() {
     return CONFIG.shop.skins.find(s => s.id === this.data.skin) || CONFIG.shop.skins[0];
@@ -332,6 +383,25 @@ const Save = {
  * ========================================================================== */
 const Audio2 = {
   ctx: null,
+  // 音效设置单独存一个键：进度存档（best / coins / unlocked）的结构保持不变
+  settingsKey: 'endless_runner_audio_v1',
+  loadSettings() {
+    try {
+      const raw = localStorage.getItem(this.settingsKey);
+      if (!raw) return;
+      const o = JSON.parse(raw);
+      if (o && typeof o.muted === 'boolean') CONFIG.audio.enabled = !o.muted;
+    } catch (e) { /* 读不出来就按默认（开） */ }
+  },
+  saveSettings() {
+    try { localStorage.setItem(this.settingsKey, JSON.stringify({ muted: !CONFIG.audio.enabled })); } catch (e) {}
+  },
+  toggleMute() {
+    CONFIG.audio.enabled = !CONFIG.audio.enabled;
+    this.saveSettings();
+    if (CONFIG.audio.enabled) { this.init(); this.resume(); this.click(); }
+    return CONFIG.audio.enabled;
+  },
   init() {
     if (this.ctx || !CONFIG.audio.enabled) return;
     try {
@@ -468,9 +538,50 @@ const UI = {
     ctx.shadowBlur = 0;
 
     ctx.fillStyle = opt.disabled ? '#8895A8' : (pressed ? base : 'rgba(255,255,255,.92)');
-    drawArrow(ctx, cx, cy, r * 0.68, icon === 'jump' ? 1 : -1);
+    this.glyph(cx, cy, r * 0.68, icon);
     ctx.restore();
     return hot;
+  },
+
+  // 圆形按键内的图标：箭头 / 暂停双竖条 / 喇叭（静音时加斜杠），颜色沿用调用方设好的 fillStyle
+  glyph(cx, cy, s, icon) {
+    const ctx = Render.ctx;
+    if (icon === 'jump' || icon === 'slide') {
+      drawArrow(ctx, cx, cy, s, icon === 'jump' ? 1 : -1);
+      return;
+    }
+    if (icon === 'pause') {
+      const bw = s * 0.24, bh = s * 0.84, gap = s * 0.17;
+      roundRect(ctx, cx - gap - bw, cy - bh / 2, bw, bh, bw * 0.3); ctx.fill();
+      roundRect(ctx, cx + gap, cy - bh / 2, bw, bh, bw * 0.3); ctx.fill();
+      return;
+    }
+    // sound / mute：喇叭 = 左侧方口 + 向右张开的锥形
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.46, cy - s * 0.20);
+    ctx.lineTo(cx - s * 0.22, cy - s * 0.20);
+    ctx.lineTo(cx - s * 0.01, cy - s * 0.48);
+    ctx.lineTo(cx - s * 0.01, cy + s * 0.48);
+    ctx.lineTo(cx - s * 0.22, cy + s * 0.20);
+    ctx.lineTo(cx - s * 0.46, cy + s * 0.20);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = ctx.fillStyle;
+    ctx.lineWidth = Math.max(1.6, s * 0.10);
+    ctx.lineCap = 'round';
+    if (icon === 'sound') {
+      for (let i = 1; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.arc(cx + s * 0.08, cy, s * 0.20 * i, -0.78, 0.78);
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.30, cy - s * 0.52);
+      ctx.lineTo(cx + s * 0.46, cy + s * 0.52);
+      ctx.stroke();
+    }
   },
 
   click(mx, my) {
@@ -608,11 +719,23 @@ const Render = {
   bgCache: null, bgCacheTheme: '',
   viewScale: 1,      // 逻辑坐标 → 画布物理像素的缩放比
   cssW: 0, cssH: 0,  // 上一次应用到画布的 CSS 尺寸
+  touchMode: false,  // 是否触屏设备（决定是否画虚拟按键）
+  portrait: false,   // 是否竖屏（竖屏+触屏时暂停推进，交给遮罩引导横屏）
+
+  // 环境探测：媒体查询在个别安卓 WebView 上不准，再用宽高比较兜底
+  measureEnv() {
+    try { this.touchMode = window.matchMedia('(any-pointer: coarse)').matches; } catch (e) { this.touchMode = false; }
+    this.portrait = window.innerHeight > window.innerWidth;
+  },
+
+  // 竖屏触屏时冻结逻辑推进：画面停在原处，转回横屏即可继续
+  blockedByPortrait() { return this.touchMode && this.portrait; },
 
   // 逻辑分辨率恒定为 960×540，任何机型的可见范围完全一致。
   // 画布 CSS 尺寸按可用区域等比适配：竖屏手机上下留边、桌面则放大到可用上限，
   // 再按 devicePixelRatio 输出物理像素，保证高分屏清晰。
   resize() {
+    this.measureEnv();
     const stage = this.canvas.parentElement;
     const availW = Math.max(1, stage.clientWidth);
     const availH = Math.max(1, stage.clientHeight);
@@ -738,6 +861,14 @@ const Render = {
     }
     ctx.lineTo(W + 240, H); ctx.closePath(); ctx.fill();
 
+    // 空气雾：压在山脊之上、中景之前，让远景后退一层（P0-3）
+    const fog = ctx.createLinearGradient(0, H * 0.38, 0, H * 0.70);
+    fog.addColorStop(0, 'rgba(255,255,255,0)');
+    fog.addColorStop(0.45, 'rgba(255,255,255,.12)');
+    fog.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = fog;
+    ctx.fillRect(0, H * 0.38, W, H * 0.32);
+
     // 中景建筑（视差 0.22）
     const off2 = -(Game.player.x * 0.22) % 160;
     ctx.fillStyle = theme.mid;
@@ -755,6 +886,39 @@ const Render = {
       ctx.fillRect(bx, H * 0.86 - 46, 26, 60);
       ctx.fillRect(bx + 60, H * 0.86 - 30, 18, 44);
     }
+  },
+
+  // 最前层草叶剪影（视差 0.65）：只压在最底部，纯装饰、不参与碰撞（P0-3）
+  drawForeground() {
+    const ctx = this.ctx, W = CONFIG.screen.width, H = CONFIG.screen.height;
+    const off = -(Game.player.x * 0.65) % 132;
+    const n = Math.ceil(W / 132) + 2;
+    ctx.save();
+    ctx.globalAlpha = 0.32;
+    ctx.fillStyle = '#0B1220';
+    for (let i = -1; i < n; i++) {
+      const bx = i * 132 + off;
+      ctx.beginPath();                          // 大簇草叶
+      ctx.moveTo(bx, H);
+      ctx.quadraticCurveTo(bx + 8, H - 30, bx + 20, H - 40);
+      ctx.quadraticCurveTo(bx + 16, H - 16, bx + 30, H);
+      ctx.closePath(); ctx.fill();
+      ctx.beginPath();                          // 小簇草叶
+      ctx.moveTo(bx + 52, H);
+      ctx.quadraticCurveTo(bx + 60, H - 18, bx + 68, H - 24);
+      ctx.quadraticCurveTo(bx + 66, H - 10, bx + 76, H);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  },
+
+  // 右上角：暂停 / 音效。触屏没有 ESC 键，必须给可点的暂停入口（P1-4）
+  drawTopControls() {
+    const W = CONFIG.screen.width;
+    const r = 19, cx = W - 42;
+    UI.circleButton(cx, 96, r, 'pause', () => Game.togglePause(), { color: '#FFB020', lineWidth: 2.5 });
+    UI.circleButton(cx, 146, r, CONFIG.audio.enabled ? 'sound' : 'mute',
+      () => Audio2.toggleMute(), { color: '#3DA5FF', lineWidth: 2.5 });
   },
 
   draw() {
@@ -776,6 +940,7 @@ const Render = {
       Entities.draw();
       this.drawPlayer();
       Particles.draw();
+      this.drawForeground();
       this.drawHUD();
       if (Game.state === 'playing') this.drawGuide();
     }
@@ -783,8 +948,11 @@ const Render = {
     ctx.setTransform(S, 0, 0, S, 0, 0);
     UI.begin();
 
-    // 游戏进行中的屏幕虚拟按键（面板按钮在其后注册，因此命中优先级更高）
-    if (Game.state === 'playing') this.drawTouchControls();
+    // 虚拟圆钮只在触屏设备出现；暂停/音效钮所有设备都用得上
+    if (Game.state === 'playing') {
+      if (this.touchMode) this.drawTouchControls();
+      this.drawTopControls();
+    }
 
     if (Game.state === 'menu') this.drawMenu();
     else if (Game.state === 'paused') this.drawPausePanel();
@@ -824,6 +992,24 @@ const Render = {
     // 等比基准：滑铲时身体变宽变矮，五官四肢必须跟着缩小才不失调
     const base = Math.min(drawW, drawH * 0.74);
 
+    // 脚下软投影：离地越高越小越淡，补出「踩在地上」的体积感（P0-2 / P0-3）
+    const gy = World.groundAt(p.x + p.w / 2);
+    if (gy !== null) {
+      const above = Math.max(0, gy - (p.y + p.h));
+      const k = clamp(1 - above / 240, 0.35, 1);
+      ctx.save();
+      ctx.globalAlpha = 0.30 * k;
+      ctx.fillStyle = '#000000';
+      ctx.beginPath();
+      ctx.ellipse(sx + w / 2, gy + 2, w * 0.72 * k, 6.5 * k, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 速度越快身体越前倾（静止 -0.22 → 满速 -0.32）
+    const lean = clamp((Game.currentSpeed() - CONFIG.world.baseSpeed) / (CONFIG.world.maxSpeed - CONFIG.world.baseSpeed), 0, 1);
+    const tilt = -0.22 - lean * 0.10;
+
     ctx.save();
 
     // 冲刺拖影：复用同一个身体形状，逐层缩小后退
@@ -831,7 +1017,7 @@ const Render = {
       ctx.globalAlpha = 0.20;
       for (let i = 1; i <= 3; i++) {
         const tw = drawW * (1 - i * 0.12), th = drawH * (1 - i * 0.10);
-        drawDinoBody(ctx, dx - i * 22, dy + (drawH - th), tw, th, skin);
+        drawDinoBody(ctx, dx - i * 22, dy + (drawH - th), tw, th, skin, tilt);
       }
       ctx.globalAlpha = 1;
     }
@@ -840,7 +1026,7 @@ const Render = {
 
     // 躯干随步频轻微上下起伏（频率取步频的两倍：每条腿各蹬一次）
     const bob = (!p.sliding && p.onGround) ? Math.sin(p.runPhase * 2) * drawH * 0.022 : 0;
-    const L = dinoLayout(dx, dy + bob, drawW, drawH);
+    const L = dinoLayout(dx, dy + bob, drawW, drawH, tilt);
 
     // 关节支点：髋在后下、肩在前上
     const hipX = L.bodyCx + L.bodyRx * 0.10, hipY = L.bodyCy + L.bodyRy * 0.45;
@@ -854,17 +1040,17 @@ const Render = {
       const fy = hipY + legLen - Math.max(0, -Math.sin(ph)) * lift;
       const col = front ? skin.body : skin.bodyDeep;
       ctx.strokeStyle = col;
-      ctx.lineWidth = base * 0.15;
+      ctx.lineWidth = base * 0.19;
       ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(hipX, hipY); ctx.lineTo(fx, fy); ctx.stroke();
       ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.ellipse(fx + base * 0.05, fy, base * 0.13, base * 0.060, 0, 0, Math.PI * 2);
+      ctx.ellipse(fx + base * 0.05, fy, base * 0.15, base * 0.068, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = skin.toe;
       for (let t = 0; t < 3; t++) {
         ctx.beginPath();
-        ctx.arc(fx + base * 0.14 + t * base * 0.05, fy + base * 0.022, base * 0.026, 0, Math.PI * 2);
+        ctx.arc(fx + base * 0.15 + t * base * 0.048, fy + base * 0.024, base * 0.028, 0, Math.PI * 2);
         ctx.fill();
       }
     };
@@ -902,8 +1088,26 @@ const Render = {
       drawArm(Math.PI * 0.85, false);
     }
 
+    // 尾巴：从躯干后侧甩出、与腿部反相摆动；滑铲时压低拖平、腾空时减幅（P0-2）
+    const tailAmp = p.sliding ? 0.20 : (p.onGround ? 1 : 0.55);
+    const swing = Math.sin(p.runPhase + Math.PI) * drawH * 0.10 * tailAmp;
+    const tx0 = L.bodyCx - L.bodyRx * 0.50, ty0 = L.bodyCy + L.bodyRy * 0.18;
+    ctx.strokeStyle = skin.bodyDeep;
+    ctx.lineWidth = base * 0.17;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(tx0, ty0);
+    ctx.quadraticCurveTo(L.bodyCx - L.bodyRx * 1.18, ty0 + drawH * 0.11 + swing * 0.55,
+                         L.bodyCx - L.bodyRx * 1.58, ty0 - drawH * 0.03 + swing);
+    ctx.stroke();
+    ctx.fillStyle = skin.bodyDeep;
+    ctx.beginPath();
+    ctx.ellipse(L.bodyCx - L.bodyRx * 1.58, ty0 - drawH * 0.03 + swing,
+                base * 0.08, base * 0.055, 0, 0, Math.PI * 2);
+    ctx.fill();
+
     // 身体本体（侧面躯干 + 渐变 + 侧腹白斑 + 光影）
-    drawDinoBody(ctx, dx, dy + bob, drawW, drawH, skin);
+    drawDinoBody(ctx, dx, dy + bob, drawW, drawH, skin, tilt);
 
     // 近侧肢体（后画，压在躯干前方）
     if (p.sliding) {
@@ -1249,6 +1453,20 @@ const Render = {
  * ========================================================================== */
 const World = {
   lastY: CONFIG.world.groundY,   // 上一段平台的高度，用于「不生成坑时保持同高」
+  afterPit: false,               // 上一段之后是否紧跟一个坑（本段是被跳过来的）
+  soilGrad: Object.create(null), // 土层渐变按「主题 + 台面高度」缓存，避免每帧新建对象（D7）
+
+  soilGradient(theme, y) {
+    const key = theme.name + '@' + y;
+    let g = this.soilGrad[key];
+    if (!g) {
+      g = Render.ctx.createLinearGradient(0, y, 0, CONFIG.screen.height);
+      g.addColorStop(0, theme.groundDeep);
+      g.addColorStop(1, '#0B1220');
+      this.soilGrad[key] = g;
+    }
+    return g;
+  },
 
   ensure() {
     const need = Game.player.x + CONFIG.screen.width * 2.2;
@@ -1277,7 +1495,8 @@ const World = {
     if (!makePit && last && last.y === y && Math.abs(last.x1 - startX) < 1) last.x1 = startX + len;
     else Game.segments.push({ x0: startX, x1: startX + len, y });
 
-    Entities.populate(startX, startX + len, y);
+    // afterPit / makePit 传给填充器：决定起跳落地区的缓冲、以及尽头是否还要起跳
+    Entities.populate(startX, startX + len, y, this.afterPit, makePit);
     Game.worldEndX = startX + len;
     this.lastY = y;
 
@@ -1285,6 +1504,7 @@ const World = {
       const pitMax = lerp(w.pitMaxWidth, w.pitMaxLimit, diff);
       Game.worldEndX += rand(w.pitMinWidth, pitMax);
     }
+    this.afterPit = makePit;
   },
 
   groundAt(x) {
@@ -1305,17 +1525,15 @@ const World = {
       const sx = s.x0 - cam, ex = s.x1 - cam;
       if (ex < -20 || sx > CONFIG.screen.width + 20) continue;
       const w = ex - sx;
-      // 土层
-      const g = ctx.createLinearGradient(0, s.y, 0, H);
-      g.addColorStop(0, theme.groundDeep); g.addColorStop(1, '#0B1220');
-      ctx.fillStyle = g;
+      // 土层（渐变对象已按主题缓存，不再每帧新建）
+      ctx.fillStyle = this.soilGradient(theme, s.y);
       ctx.fillRect(sx, s.y, w, H - s.y);
-      // 草皮顶面
+      // 草皮顶面 + 高光
       ctx.fillStyle = theme.ground;
       ctx.fillRect(sx, s.y, w, 10);
       ctx.fillStyle = 'rgba(255,255,255,.25)';
       ctx.fillRect(sx, s.y, w, 3);
-      // 边缘提示
+      // 平台断面暗边
       ctx.fillStyle = 'rgba(0,0,0,.35)';
       ctx.fillRect(sx, s.y + 10, 4, H - s.y);
       ctx.fillRect(ex - 4, s.y + 10, 4, H - s.y);
@@ -1323,6 +1541,13 @@ const World = {
       ctx.fillStyle = 'rgba(255,255,255,.06)';
       for (let t = Math.floor(s.x0 / 40) * 40; t < s.x1; t += 40) {
         ctx.fillRect(t - cam, s.y + 26, 18, 3);
+      }
+      // 碎石色块：按位置取哈希，同一段每帧一致，也不新建数组（P0-3 / D7）
+      ctx.fillStyle = 'rgba(255,255,255,.045)';
+      for (let t = Math.floor(s.x0 / 70) * 70; t < s.x1; t += 70) {
+        const hsh = ((t * 37) % 23) / 23;
+        if (hsh < 0.45) continue;
+        ctx.fillRect(t - cam + hsh * 22, s.y + 38 + hsh * 34, 24 + hsh * 26, 7 + hsh * 9);
       }
     }
   },
@@ -1332,8 +1557,26 @@ const World = {
  *  10. 实体绘制 + 地图填充
  * ========================================================================== */
 const Entities = {
+  // 统一的落地软投影：离地越高越小越淡，让实体有「站在地上」的重量感（P0-3）
+  // 入参用世界坐标，内部换算成屏幕坐标
+  shadow(x, y, w, alpha = 0.26) {
+    const gy = World.groundAt(x);
+    if (gy === null) return;
+    const k = clamp(1 - Math.max(0, gy - y) / 220, 0.35, 1);
+    const ctx = Render.ctx;
+    ctx.save();
+    ctx.globalAlpha = alpha * k;
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+    ctx.ellipse(x - World.camX(), gy + 2, w * 0.55 * k, 5 * k, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  },
+
   // 在一段平台上填充金币、障碍、道具
-  populate(x0, x1, groundY) {
+  // afterPit：本段紧跟在坑后面（玩家是跳过来的）
+  // beforePit：本段尽头是坑（玩家必须在这里起跳）
+  populate(x0, x1, groundY, afterPit = false, beforePit = false) {
     const c = CONFIG.coin, ob = CONFIG.obstacle, pu = CONFIG.powerups;
 
     // 金币串
@@ -1356,9 +1599,24 @@ const Entities = {
     const diff = Game.difficulty();
     const gapMin = lerp(ob.spawnGapMin, ob.minGap, diff);
     const gapMax = Math.max(gapMin + 60, lerp(ob.spawnGapMax, ob.minGap + 160, diff));
-    let ox2 = Math.max(Game.nextObstacleX, x0 + 120);
-    while (ox2 < x1 - 120) {
-      const type = weightedPick(ob.types);
+
+    // 起跳落地区留缓冲（P0-4）：满速一次跳跃水平跨距约 460px、最宽坑 155px，
+    // 所以「紧跟在坑后」的平台前 340px 不放障碍；尽头是坑时最后 260px 也留空。
+    // 否则会出现「刚落地就撞上」与「滑铲完来不及起跳」两种无解情况。
+    const lead = afterPit ? 340 : 120;
+    const tail = beforePit ? 260 : 120;
+    let ox2 = Math.max(Game.nextObstacleX, x0 + lead);
+    let prevType = null, prevX = 0;
+    while (ox2 < x1 - tail) {
+      let type = weightedPick(ob.types);
+      // 横梁只能滑铲通过，而滑铲只能在地面发动：落地缓冲段与起跳前缓冲段改放可跳过的障碍
+      if (type === 'bar' && ((afterPit && ox2 < x0 + lead + 220) || ox2 > x1 - tail - 160)) {
+        type = Math.random() < 0.5 ? 'box' : 'spike';
+      }
+      // 相邻障碍去重：antiComboGap 内不许「横梁」紧邻「箱/刺」，免得刚跳完就得立刻滑铲
+      if (prevType && ox2 - prevX < ob.antiComboGap && (type === 'bar') !== (prevType === 'bar')) {
+        type = prevType === 'bar' ? (Math.random() < 0.5 ? 'box' : 'spike') : 'bar';
+      }
       let o = null;
       if (type === 'box') {
         o = { type, x: ox2, y: groundY - ob.box.height, w: ob.box.width, h: ob.box.height };
@@ -1369,6 +1627,7 @@ const Entities = {
       }
       o.dead = false; o.hit = false;
       Game.obstacles.push(o);
+      prevType = type; prevX = ox2;
       ox2 += rand(gapMin, gapMax);
     }
     Game.nextObstacleX = ox2;
@@ -1385,6 +1644,18 @@ const Entities = {
       px += rand(pu.spawnGapMin, pu.spawnGapMax);
     }
     Game.nextPowerX = px;
+
+    // 金币/道具若正好长在障碍里，既拿不到又像贴图错误：按障碍外扩 4px 剔除
+    const blocked = (x, y, r) => {
+      for (const o of Game.obstacles) {
+        if (o.dead) continue;
+        if (x + r > o.x - 4 && x - r < o.x + o.w + 4 &&
+            y + r > o.y - 4 && y - r < o.y + o.h + 4) return true;
+      }
+      return false;
+    };
+    Game.coins = Game.coins.filter(it => it.x < x0 || it.x > x1 || !blocked(it.x, it.y, it.r));
+    Game.powerups = Game.powerups.filter(it => it.x < x0 || it.x > x1 || !blocked(it.x, it.y, it.r));
   },
 
   draw() {
@@ -1395,6 +1666,7 @@ const Entities = {
       if (o.dead) continue;
       const sx = o.x - cam;
       if (sx < -80 || sx > W + 80) continue;
+      this.shadow(o.x + o.w / 2, o.y + o.h, o.w, 0.30);
       ctx.save();
       if (o.type === 'box') {
         ctx.fillStyle = '#FF7A3D';
@@ -1430,6 +1702,7 @@ const Entities = {
       if (c.taken) continue;
       const sx = c.x - cam;
       if (sx < -40 || sx > W + 40) continue;
+      this.shadow(c.x, c.y + c.r, c.r * 2, 0.22);
       const wobble = Math.abs(Math.cos(Game.time * 5 + c.phase));
       ctx.save();
       ctx.fillStyle = '#FFD84D';
@@ -1445,6 +1718,7 @@ const Entities = {
       if (p.taken) continue;
       const sx = p.x - cam;
       if (sx < -60 || sx > W + 60) continue;
+      this.shadow(p.x, p.y + p.r, p.r * 2, 0.24);
       const bob = Math.sin(Game.time * 3 + p.bob) * 6;
       const style = Powerups.styleOf(p.type);
       ctx.save();
@@ -1753,6 +2027,11 @@ function updatePlaying(dt) {
     } else if (p.y + p.h < gy - 1) {
       p.onGround = false;
     }
+  } else {
+    // 脚下是坑（已越过平台边缘）：必须立刻算作腾空。
+    // 否则掉坑途中 onGround 仍为 true——跑动动画会在空中继续、空中还能触发滑铲，
+    // 落到更低一层平台时也不会触发落地的挤压与粒子。
+    p.onGround = false;
   }
 
   // 掉出屏幕底部 = 掉坑即死（冲刺/无敌都不免疫掉坑）
