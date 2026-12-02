@@ -344,6 +344,13 @@ const Save = {
     }
     return p;
   },
+  // 存档是玩家能直接改的输入：数值必须落在约定范围内，否则一律按损坏处理
+  MAX: { best: 999999, bestDistance: 999999, coins: 9999999 },
+  num(v, max) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > max) throw new Error('存档数值越界：' + v);
+    return Math.floor(n);
+  },
   load() {
     let raw = null;
     try {
@@ -352,9 +359,9 @@ const Save = {
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return;
       const p = this.migrate(parsed);
-      this.data.best = Number(p.best) || 0;
-      this.data.bestDistance = Number(p.bestDistance) || 0;
-      this.data.coins = Number(p.coins) || 0;
+      this.data.best = this.num(p.best ?? 0, this.MAX.best);
+      this.data.bestDistance = this.num(p.bestDistance ?? 0, this.MAX.bestDistance);
+      this.data.coins = this.num(p.coins ?? 0, this.MAX.coins);
       this.data.unlocked = Array.isArray(p.unlocked) && p.unlocked.length ? p.unlocked.filter(id => CONFIG.shop.skins.some(s => s.id === id)) : ['classic'];
       if (!this.data.unlocked.includes('classic')) this.data.unlocked.push('classic');
       this.data.skin = CONFIG.shop.skins.some(s => s.id === p.skin) && this.data.unlocked.includes(p.skin) ? p.skin : 'classic';
