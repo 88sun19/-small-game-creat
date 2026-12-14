@@ -89,6 +89,8 @@ const CONFIG = {
     gravity: 2800,         // 重力加速度 px/s²，调大=下落更干脆不飘，推荐 2200~3600
     jumpVelocity: -880,    // 一段跳初速度（负=向上），推荐 750~980（配合大重力才不飘）
     doubleJumpVelocity: -740, // 二段跳初速度，推荐 620~860
+    coyoteTime: 0.09,      // 土狼时间：刚离开平台仍算「在地面」的宽限（秒），推荐 0.06~0.12
+    jumpBufferTime: 0.10,  // 落地缓冲：落地前按下跳跃，落地瞬间自动起跳（秒），推荐 0.08~0.14
     fallGravityMultiplier: 1.3, // 下落时重力倍率（>1 让跳跃更利落），推荐 1.0~1.8
     slideDuration: 0.5,    // 滑铲持续时间（秒），推荐 0.35~0.8
     invincibleDuration: 1.2, // 受击后无敌时间（秒），推荐 0.8~2.0
@@ -641,6 +643,8 @@ const Game = {
     x: 0, y: 0, vy: 0,
     w: CONFIG.player.width, h: CONFIG.player.height,
     onGround: false, jumps: 0,
+    coyote: 0,          // 土狼时间剩余（秒）：>0 时仍允许一段跳
+    jumpBuffer: 0,      // 跳跃缓冲剩余（秒）：>0 表示最近按下过跳跃键
     sliding: false, slideTimer: 0,
     hp: CONFIG.player.maxHp,
     invincible: 0,
@@ -665,6 +669,7 @@ const Game = {
     const p = this.player;
     p.x = 0; p.hp = CONFIG.player.maxHp; p.vy = 0; p.onGround = true;
     p.sliding = false; p.slideTimer = 0; p.jumps = 0; p.invincible = 0; p.squash = 1;
+    p.coyote = CONFIG.player.coyoteTime; p.jumpBuffer = 0;
     // 上一局可能在滑铲状态下死亡，必须把碰撞盒恢复成站立尺寸
     p.h = CONFIG.player.height;
     p.y = CONFIG.world.groundY - p.h;
@@ -694,12 +699,22 @@ const Game = {
   gameOver(reason) {
     this.state = 'over';
     this.deathReason = reason;
-    this.shake = CONFIG.effect.shakeOnFall;
+    this.shake = MotionPref.reduced ? 0 : CONFIG.effect.shakeOnFall;
     Audio2.die();
     Save.data.coins += this.runCoins;
     if (this.score > Save.data.best) { Save.data.best = this.score; this.newRecord = true; }
     if (this.distance > Save.data.bestDistance) Save.data.bestDistance = this.distance;
     Save.save();
+  },
+
+  // 震动/闪白的唯一入口：减少动效时在源头就不产生，而不是靠渲染层逐处忽略
+  kick(amount) {
+    if (MotionPref.reduced || !CONFIG.effect.shakeEnabled) return;
+    this.shake = Math.max(this.shake, amount);
+  },
+  flashNow() {
+    if (MotionPref.reduced) return;
+    this.flash = 1;
   },
 
   // 难度系数 0→1：由距离驱动，曲线指数让前期爬升更缓
@@ -1872,7 +1887,7 @@ const Powerups = {
         Game.effects[k] -= dt;
         if (Game.effects[k] <= 0) {
           Game.effects[k] = 0;
-          if (k === 'dash') Game.shake = Math.max(Game.shake, 6);
+          if (k === 'dash') Game.kick(6);
         }
       }
     }
@@ -1922,7 +1937,7 @@ const Collisions = {
         Game.bonusScore += CONFIG.score.dashKill;
         Particles.spawn(o.x + o.w / 2, o.y + o.h / 2, 14, '#FF7A3D', { spread: 260, up: 200, life: 0.5 });
         Particles.text(o.x, o.y - 10, `+${CONFIG.score.dashKill}`, '#FF7A3D');
-        Game.shake = Math.max(Game.shake, 6);
+        Game.kick(6);
         continue;
       }
       // 无敌帧内不重复判定
@@ -1932,7 +1947,7 @@ const Collisions = {
       if (Game.effects.shield > 0) {
         Game.effects.shield = 0;
         p.invincible = CONFIG.player.invincibleDuration;
-        Game.shake = Math.max(Game.shake, CONFIG.effect.shakeOnHit * 0.6);
+        Game.kick(CONFIG.effect.shakeOnHit * 0.6);
         Particles.spawn(o.x + o.w / 2, o.y + o.h / 2, 18, '#3DDC84', { spread: 240, up: 220, life: 0.55 });
         Particles.text(p.x + p.w / 2, p.y - 20, '护盾破碎', '#3DDC84');
         Audio2.hit();
@@ -1942,8 +1957,8 @@ const Collisions = {
       // 无护盾：扣一格血
       p.hp -= 1;
       p.invincible = CONFIG.player.invincibleDuration;
-      Game.shake = Math.max(Game.shake, CONFIG.effect.shakeOnHit);
-      Game.flash = 1;
+      Game.kick(CONFIG.effect.shakeOnHit);
+      Game.flashNow();
       Particles.spawn(p.x + p.w / 2, p.y + p.h / 2, 16, '#FF4D4D', { spread: 240, up: 220, life: 0.55 });
       Particles.text(p.x + p.w / 2, p.y - 20, '-1', '#FF4D4D');
       Audio2.hit();
@@ -1986,14 +2001,25 @@ function updatePlaying(dt) {
   }
 
   // 输入：跳跃 / 二段跳
-  if (Input.consumeJump()) {
-    const maxJumps = 2;
-    // 滑铲中起跳：立刻恢复站立尺寸，否则滑铲计时在半空结束时会把角色瞬移
-    if (p.sliding) endSlide(p);
-    if (p.jumps < maxJumps) {
+  // 规则（实验 6 修正）：
+  //   一段跳只在「地面」可用，地面 = onGround 或刚离开平台的土狼宽限（coyoteTime）；
+  //   二段跳只在已经用掉一段跳（jumps === 1）时可用。
+  // 旧写法只判断 jumps < 2，导致跑出平台边缘后在空中还能补一次一段跳，
+  // 相当于无限土狼时间——不是设计的手感，而是判定漏洞。
+  // 另加落地缓冲：落地前 jumpBufferTime 内按下跳跃，落地当帧自动起跳。
+  if (p.jumpBuffer > 0) p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
+  if (Input.consumeJump()) p.jumpBuffer = CONFIG.player.jumpBufferTime;
+  if (p.jumpBuffer > 0) {
+    const canFirst = p.jumps === 0 && (p.onGround || p.coyote > 0);
+    const canSecond = p.jumps === 1;
+    if (canFirst || canSecond) {
+      // 滑铲中起跳：立刻恢复站立尺寸，否则滑铲计时在半空结束时会把角色瞬移
+      if (p.sliding) endSlide(p);
       p.vy = p.jumps === 0 ? CONFIG.player.jumpVelocity : CONFIG.player.doubleJumpVelocity;
-      p.jumps++;
+      p.jumps = Math.min(2, p.jumps + 1);
       p.onGround = false;
+      p.coyote = 0;
+      p.jumpBuffer = 0;
       p.squash = 0.78;
       Audio2.jump();
       Particles.spawn(p.x + p.w / 2, p.y + p.h, 6, 'rgba(255,255,255,.7)', { spread: 70, up: 60, life: 0.3 });
@@ -2030,15 +2056,17 @@ function updatePlaying(dt) {
     if (p.vy >= 0 && p.y + p.h >= gy) {
       p.y = gy - p.h; p.vy = 0;
       if (!p.onGround) { p.squash = 1.25; Particles.spawn(p.x + p.w / 2, gy, 5, 'rgba(255,255,255,.5)', { spread: 60, up: 40, life: 0.25 }); }
-      p.onGround = true; p.jumps = 0;
+      p.onGround = true; p.jumps = 0; p.coyote = CONFIG.player.coyoteTime;
     } else if (p.y + p.h < gy - 1) {
       p.onGround = false;
+      p.coyote = Math.max(0, p.coyote - dt);
     }
   } else {
     // 脚下是坑（已越过平台边缘）：必须立刻算作腾空。
     // 否则掉坑途中 onGround 仍为 true——跑动动画会在空中继续、空中还能触发滑铲，
     // 落到更低一层平台时也不会触发落地的挤压与粒子。
     p.onGround = false;
+    p.coyote = Math.max(0, p.coyote - dt);
   }
 
   // 掉出屏幕底部 = 掉坑即死（冲刺/无敌都不免疫掉坑）
@@ -2076,8 +2104,12 @@ const Loop = {
     if (delta > 0.25) delta = 0.25;
 
     Game.time += delta;
-    if (Game.shake > 0) Game.shake = Math.max(0, Game.shake - delta * 60);
-    if (Game.flash > 0) Game.flash = Math.max(0, Game.flash - delta * 3);
+    // 减少动效：震动与闪白在源头置零，避免只靠渲染层忽略后仍有状态残留
+    if (MotionPref.reduced) { Game.shake = 0; Game.flash = 0; }
+    else {
+      if (Game.shake > 0) Game.shake = Math.max(0, Game.shake - delta * 60);
+      if (Game.flash > 0) Game.flash = Math.max(0, Game.flash - delta * 3);
+    }
 
     // 眨眼：闭合瞬间、睁开渐进，间隔随机才自然
     // 属于纯视觉动画，不受物理步长影响，暂停/结算画面也应继续，避免卡在眯眼状态
@@ -2101,7 +2133,40 @@ const Loop = {
 /* ==========================================================================
  *  16. 启动
  * ========================================================================== */
+// 「减少动效」偏好：系统设置了 prefers-reduced-motion: reduce 时，
+// 关掉屏幕震动与闪白、把粒子上限压到 1/3（完全关掉会让落地反馈消失）。
+// 玩家的显式选择优先于系统偏好，单独存一个键，不污染进度存档的结构。
+const MotionPref = {
+  key: 'endless_runner_motion_v1',
+  reduced: false,
+  systemPrefers() {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
+  },
+  detect() {
+    let saved = null;
+    try {
+      const raw = localStorage.getItem(this.key);
+      if (raw) { const o = JSON.parse(raw); if (o && typeof o.reduced === 'boolean') saved = o.reduced; }
+    } catch (e) { saved = null; }
+    this.reduced = saved === null ? this.systemPrefers() : saved;
+    this.apply();
+    return this.reduced;
+  },
+  apply() {
+    CONFIG.effect.shakeEnabled = !this.reduced;
+    CONFIG.effect.maxParticles = this.reduced ? 80 : 260;
+    if (this.reduced) { Game.shake = 0; Game.flash = 0; }
+  },
+  toggle() {
+    this.reduced = !this.reduced;
+    try { localStorage.setItem(this.key, JSON.stringify({ reduced: this.reduced })); } catch (e) {}
+    this.apply();
+    return this.reduced;
+  },
+};
+
 Save.load();
+MotionPref.detect();
 Render.init();
 Input.init();
 Render.resize();
