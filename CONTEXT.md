@@ -1,7 +1,7 @@
 # 项目上下文
 
 > 给助手看的唯一入口。接手前先读这份，再动代码。
-> 更新日期：2026-12-02（对应报告 05）
+> 更新日期：2026-12-14（对应报告 06）
 
 ## 1. 目标
 
@@ -58,6 +58,13 @@ node tools/game-tool.mjs run --frames 900 # 跑一次循环，上限 3600 帧
 - 音效开关单独存 `endless_runner_audio_v1`，不混进进度存档；
 - 数值上限：`best`/`bestDistance` ≤ 999999，`coins` ≤ 9999999，越界按存档损坏处理；
 - 存档损坏统一走「备份 `.broken` + 回落默认值」，不允许抛异常打断游戏。
+
+**规则与门禁（实验 6）**
+
+- 规则在 `AGENTS.md`：R1 改动范围白名单、R2 密钥与依赖禁令、R3 断言条数不得低于 `tools/test-baseline.json`、R4 完成定义；
+- 提交钩子 `.githooks/pre-commit`（安装：`git config core.hooksPath .githooks`）只跑 `scripts/check-rules.mjs --staged`，越界或带密钥即非 0 退出；
+- 一条命令跑完六项：`node scripts/gate.mjs`（规则 / 格式 / 契约 22 / 冒烟 10 / 手感 5 / 动效 9），任一项失败停止；
+- 测试一律用随机调试端口，收尾 `taskkill /T` 结束整棵进程树——固定端口曾被残留实例占住，导致连到旧页面出现假绿灯。
 
 **提交约定**：一个改动一个 commit，信息写清「做了什么 + 为什么」，中文。
 
