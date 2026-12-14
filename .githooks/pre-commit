@@ -1,0 +1,18 @@
+#!/bin/sh
+# 提交前钩子：只做规则检查（AGENTS.md 的 R1 改动范围 / R2 密钥与依赖 / R3 断言基线）。
+# 安装：git config core.hooksPath .githooks
+# 门禁（格式、契约、冒烟、手感、动效）不放在钩子里，避免每次提交都要起无头浏览器。
+
+echo "pre-commit: 检查暂存区改动…"
+node scripts/check-rules.mjs --staged
+status=$?
+
+if [ "$status" -ne 0 ]; then
+  echo ""
+  echo "pre-commit: ✗ 提交被拦下（退出码 $status），暂存区未提交"
+  echo "pre-commit: 按上面列出的规则与文件修正后重新提交"
+  exit "$status"
+fi
+
+echo "pre-commit: ✓ 规则检查通过，放行提交"
+exit 0
