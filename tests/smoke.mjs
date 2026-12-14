@@ -2,14 +2,14 @@
 // 冒烟测试：主路径 2 条 + 失败路径 2 条。
 // 真机无法手动点，这里用无头 Edge 打开 index.html，在页面里执行同样的调用。
 // 运行：node tests/smoke.mjs
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const PORT = 9333;
+const PORT = 9400 + Math.floor(Math.random() * 400);   // 随机端口：上一次运行的残留实例不会顶掉本次
 const EDGE = process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const PAGE_URL = 'file:///' + path.join(ROOT, 'index.html').replace(/\\/g, '/').replace(/ /g, '%20');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-'));
@@ -112,7 +112,8 @@ try {
   fail++;
 } finally {
   try { ws && ws.close(); } catch {}
-  try { browser.kill(); } catch {}
+  // 只 kill 启动器在 Windows 上会留下子进程，端口被占会让下一次运行连到旧实例
+  try { spawnSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
   try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
   process.exit(fail === 0 ? 0 : 1);
 }
