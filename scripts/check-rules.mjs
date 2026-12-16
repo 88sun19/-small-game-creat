@@ -15,7 +15,7 @@ const MODE = process.argv.includes('--staged') ? 'staged' : 'all';
 // ---- 规则数据（改规则就改这里，脚本不写死判断） ----
 const ALLOW_PREFIX = [
   'index.html', 'assets/', 'docs/', 'tests/', 'tools/', 'scripts/', 'logs/',
-  'AGENTS.md', 'README.md', 'CONTEXT.md', '.gitignore', '.githooks/',
+  'AGENTS.md', 'README.md', 'CONTEXT.md', '.gitignore', '.githooks/', '启动手机端访问.bat',
 ];
 const DENY_EXACT = ['face_landmarker.task'];
 const DENY_PREFIX = ['.git/'];

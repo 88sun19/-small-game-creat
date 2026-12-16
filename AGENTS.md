@@ -8,7 +8,7 @@
 ## R1 允许改动的范围
 
 - 允许：`index.html`、`assets/`、`docs/`、`tests/`、`tools/`、`scripts/`、`logs/`，以及根目录的
-  `AGENTS.md`、`README.md`、`CONTEXT.md`、`.gitignore`、`.githooks/`。
+  `AGENTS.md`、`README.md`、`CONTEXT.md`、`.gitignore`、`.githooks/`、`启动手机端访问.bat`。
 - 禁止改动：`face_landmarker.task`（第三方模型二进制，改了就不可复现）、`*.jpg`/`*.png` 原始素材、
   `.git/` 内部文件。
 - 把关：`scripts/check-rules.mjs` 逐一比对暂存文件路径，越界即非 0 退出。
