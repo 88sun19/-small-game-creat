@@ -12,6 +12,7 @@
 | 路径 | 作用 |
 | --- | --- |
 | `index.html` | 游戏本体（渲染、物理、输入、存档） |
+| `启动手机端访问.bat` | 在 Windows 上启动同一 WiFi 手机可访问的本地静态服务 |
 | `docs/CONTRACT.md` | 工具层与存档的字段契约 |
 | `tools/` | 给助手用的受限工具层：`policy.json` 写死允许与禁止，`game-tool.mjs` 提供 `state/run/read/save-read` |
 | `scripts/` | 仓库自己的检查：规则检查、格式检查、质量门禁 |
