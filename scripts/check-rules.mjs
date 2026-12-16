@@ -40,13 +40,17 @@ function git(args) {
   return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
 }
 
+function gitPaths(args) {
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
+}
+
 function changedFiles() {
   const set = new Set();
-  const staged = git(['diff', '--cached', '--name-only', '--diff-filter=ACMR']);
-  if (staged) staged.split('\n').forEach(f => f && set.add(f));
+  const staged = gitPaths(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']);
+  staged.forEach(f => set.add(f));
   if (MODE === 'all') {
-    const dirty = git(['diff', '--name-only', '--diff-filter=ACMR']);
-    if (dirty) dirty.split('\n').forEach(f => f && set.add(f));
+    const dirty = gitPaths(['diff', '--name-only', '--diff-filter=ACMR', '-z']);
+    dirty.forEach(f => set.add(f));
   }
   return [...set];
 }
