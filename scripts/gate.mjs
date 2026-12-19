@@ -14,7 +14,7 @@ const STEPS = [
   { name: '契约测试（22 项）', cmd: 'node', args: ['tests/contract.test.mjs'] },
   { name: '冒烟测试（10 项）', cmd: 'node', args: ['tests/smoke.mjs'] },
   { name: '手感测试（土狼时间/落地缓冲）', cmd: 'node', args: ['tests/feel.test.mjs'] },
-  { name: '节奏测试（速度曲线/障碍间距 8 项）', cmd: 'node', args: ['tests/pacing.test.mjs'] },
+  { name: '节奏与障碍测试（16 项）', cmd: 'node', args: ['tests/pacing.test.mjs'] },
   { name: '动效测试（减少动效偏好）', cmd: 'node', args: ['tests/motion.test.mjs'] },
 ];
 

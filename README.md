@@ -16,6 +16,9 @@
 最大间距为最小值的 2 倍。反应系数从开局的 1.15 秒降到满速的 0.65 秒，
 因此高速阶段更密集，但世界间距会同步增大，保留基本反应时间。
 
+障碍共 6 种：箱子、尖刺、双层木箱、宽尖刺群需要跳跃；悬空横梁和低矮门楣需要滑铲。
+页面提供只读版本查询接口 `getAppVersion()`，当前发布版本为 `v0.2.0`。
+
 ## 目录
 
 | 路径 | 作用 |
@@ -25,7 +28,7 @@
 | `docs/CONTRACT.md` | 工具层与存档的字段契约 |
 | `tools/` | 给助手用的受限工具层：`policy.json` 写死允许与禁止，`game-tool.mjs` 提供 `state/run/read/save-read` |
 | `scripts/` | 仓库自己的检查：规则检查、格式检查、质量门禁 |
-| `tests/` | 无头 Edge 跑的测试：契约、冒烟、手感、节奏、动效 |
+| `tests/` | 无头 Edge 跑的测试：契约、冒烟、手感、节奏与障碍、动效 |
 | `logs/` | 工具调用记录（`tool-calls.jsonl`） |
 
 ## 规则
@@ -57,7 +60,7 @@ node scripts/gate.mjs
 3. `node tests/contract.test.mjs` — 契约 22 项
 4. `node tests/smoke.mjs` — 冒烟 10 项
 5. `node tests/feel.test.mjs` — 跳跃规则 5 项
-6. `node tests/pacing.test.mjs` — 速度曲线与障碍间距 8 项
+6. `node tests/pacing.test.mjs` — 速度、障碍种类与版本接口 16 项
 7. `node tests/motion.test.mjs` — 减少动效 9 项
 
 任一项失败即整体失败，并停在该项。测试需要本机装有 Edge（可用 `EDGE_PATH` 指定路径），

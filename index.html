@@ -72,6 +72,10 @@
 <script>
 "use strict";
 
+// 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
+const APP_VERSION = 'v0.2.0';
+window.getAppVersion = () => APP_VERSION;
+
 /* ==========================================================================
  *  1. CONFIG —— 全部可调参数集中区（调手感只改这里，逻辑区不要写死数字）
  *  每项注释格式：作用说明 + 推荐范围
@@ -181,11 +185,16 @@ const CONFIG = {
     gapCoefficientStart: 1.15, // 开局最小净反应时间，推荐 0.95~1.30
     gapCoefficientEnd: 0.65,   // 满速最小净反应时间，推荐 0.55~0.75
     gapRandomMultiplier: 2,    // 最大/最小间距倍率，Chrome 小恐龙使用 2，推荐 1.6~2.2
-    antiComboGap: 180,     // 小于此距离内不允许「横梁」与「箱/刺」相邻（避免无解连段）
-    types: { box: 40, spike: 34, bar: 26 }, // 三种障碍出现权重
+    antiComboGap: 180,     // 小于此距离内不允许「滑铲型」与「跳跃型」相邻（避免无解连段）
+    types: { box: 24, spike: 22, crate: 16, spikes: 10, bar: 14, gate: 14 }, // 六种障碍出现权重
+    jumpTypes: ['box', 'spike', 'crate', 'spikes'], // 需要跳过的地面障碍
+    slideTypes: ['bar', 'gate'], // 需要滑铲通过的悬空障碍
     box:   { width: 40, height: 56 },   // 地面箱子：需要跳
     spike: { width: 34, height: 34 },   // 地面尖刺：需要跳
+    crate: { width: 56, height: 72 },   // 双层木箱：更高更宽，需要更早起跳
+    spikes:{ width: 72, height: 38 },   // 宽尖刺群：跳跃时间更长
     bar:   { width: 46, height: 130, bottomGap: 40 }, // 悬空横梁：底边距地 40（站立撞到、滑铲净空约 14px 可通过）
+    gate:  { width: 78, height: 122, bottomGap: 38 }, // 低矮门楣：更宽、滑铲窗口更长
   },
 
   // 特效与音频
@@ -1619,6 +1628,16 @@ const Entities = {
     ctx.restore();
   },
 
+  obstacleAt(type, x, groundY) {
+    const ob = CONFIG.obstacle, def = ob[type];
+    if (!def) throw new Error(`未知障碍类型：${type}`);
+    const bottomGap = ob.slideTypes.includes(type) ? def.bottomGap : 0;
+    return {
+      type, x, y: groundY - bottomGap - def.height,
+      w: def.width, h: def.height, dead: false, hit: false,
+    };
+  },
+
   // 在一段平台上填充金币、障碍、道具
   // afterPit：本段紧跟在坑后面（玩家是跳过来的）
   // beforePit：本段尽头是坑（玩家必须在这里起跳）
@@ -1650,23 +1669,17 @@ const Entities = {
     let prevType = null, prevX = 0;
     while (ox2 < x1 - tail) {
       let type = weightedPick(ob.types);
-      // 横梁只能滑铲通过，而滑铲只能在地面发动：落地缓冲段与起跳前缓冲段改放可跳过的障碍
-      if (type === 'bar' && ((afterPit && ox2 < x0 + lead + 220) || ox2 > x1 - tail - 160)) {
-        type = Math.random() < 0.5 ? 'box' : 'spike';
+      // 悬空障碍只能滑铲通过，而滑铲只能在地面发动：临坑缓冲段改放可跳过的障碍
+      if (ob.slideTypes.includes(type) && ((afterPit && ox2 < x0 + lead + 220) || ox2 > x1 - tail - 160)) {
+        type = pick(ob.jumpTypes);
       }
-      // 相邻障碍去重：antiComboGap 内不许「横梁」紧邻「箱/刺」，免得刚跳完就得立刻滑铲
-      if (prevType && ox2 - prevX < ob.antiComboGap && (type === 'bar') !== (prevType === 'bar')) {
-        type = prevType === 'bar' ? (Math.random() < 0.5 ? 'box' : 'spike') : 'bar';
+      // 相邻障碍去重：antiComboGap 内不许「滑铲型」紧邻「跳跃型」，免得刚跳完就立刻滑铲
+      const prevIsSlide = prevType ? ob.slideTypes.includes(prevType) : false;
+      const isSlide = ob.slideTypes.includes(type);
+      if (prevType && ox2 - prevX < ob.antiComboGap && isSlide !== prevIsSlide) {
+        type = prevIsSlide ? pick(ob.jumpTypes) : pick(ob.slideTypes);
       }
-      let o = null;
-      if (type === 'box') {
-        o = { type, x: ox2, y: groundY - ob.box.height, w: ob.box.width, h: ob.box.height };
-      } else if (type === 'spike') {
-        o = { type, x: ox2, y: groundY - ob.spike.height, w: ob.spike.width, h: ob.spike.height };
-      } else {
-        o = { type, x: ox2, y: groundY - ob.bar.bottomGap - ob.bar.height, w: ob.bar.width, h: ob.bar.height };
-      }
-      o.dead = false; o.hit = false;
+      const o = this.obstacleAt(type, ox2, groundY);
       Game.obstacles.push(o);
       prevType = type; prevX = ox2;
       const gap = Game.obstacleGapRange(o.w);
@@ -1727,6 +1740,39 @@ const Entities = {
           ctx.lineTo(sx + (i + 1) * sw, o.y + o.h);
         }
         ctx.closePath(); ctx.fill();
+      } else if (o.type === 'crate') {
+        // 双层木箱：箱体分格与斜撑强调“更高、更重”
+        ctx.fillStyle = '#C9793B';
+        roundRect(ctx, sx, o.y, o.w, o.h, 5); ctx.fill();
+        ctx.strokeStyle = '#6F3B1E'; ctx.lineWidth = 3;
+        roundRect(ctx, sx, o.y, o.w, o.h, 5); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(sx + o.w / 2, o.y); ctx.lineTo(sx + o.w / 2, o.y + o.h);
+        ctx.moveTo(sx, o.y + o.h / 2); ctx.lineTo(sx + o.w, o.y + o.h / 2);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 2;
+        ctx.strokeRect(sx + 6, o.y + 6, o.w - 12, o.h / 2 - 10);
+        ctx.strokeRect(sx + 6, o.y + o.h / 2 + 4, o.w - 12, o.h / 2 - 10);
+      } else if (o.type === 'spikes') {
+        // 宽尖刺群：多个尖齿占据更长的水平区间
+        ctx.fillStyle = '#FF5A36';
+        ctx.beginPath();
+        const n = 5, sw = o.w / n;
+        for (let i = 0; i < n; i++) {
+          ctx.moveTo(sx + i * sw, o.y + o.h);
+          ctx.lineTo(sx + i * sw + sw / 2, o.y);
+          ctx.lineTo(sx + (i + 1) * sw, o.y + o.h);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+      } else if (o.type === 'gate') {
+        // 低矮门楣：比横梁更宽，需要保持滑铲更久
+        ctx.fillStyle = '#22B8CF';
+        roundRect(ctx, sx, o.y, o.w, o.h, 6); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.22)';
+        ctx.fillRect(sx + 5, o.y + 6, o.w - 10, 6);
+        ctx.fillStyle = '#FFD84D';
+        for (let x = 0; x < o.w - 4; x += 18) ctx.fillRect(sx + x, o.y + o.h - 9, 10, 9);
       } else {
         // 悬空横梁（需滑铲）
         ctx.fillStyle = '#A78BFA';

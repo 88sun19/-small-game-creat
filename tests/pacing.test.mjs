@@ -122,6 +122,62 @@ try {
   check('障碍位置严格采用计算出的间距', p3.count === 4 && p3.calls === p3.count && p3.gaps.every(g => g === 90),
     `count=${p3.count} calls=${p3.calls} gaps=${p3.gaps.join(',')}`);
 
+  console.log('\n[P4] 障碍种类、通行方式与绘制');
+  const p4 = await evalIn(send, `(() => {
+    const ob = CONFIG.obstacle, groundY = CONFIG.world.groundY;
+    const types = Object.keys(ob.types);
+    const defsOk = types.every(t => ob[t] && ob[t].width > 0 && ob[t].height > 0);
+    const classifiedTypes = ob.jumpTypes.concat(ob.slideTypes);
+    const classified = ob.jumpTypes.every(t => !ob.slideTypes.includes(t)) &&
+      ob.slideTypes.every(t => !ob.jumpTypes.includes(t)) &&
+      types.every(t => classifiedTypes.includes(t));
+    const obstacle = t => Entities.obstacleAt(t, 0, groundY);
+    const jumpOk = ob.jumpTypes.every(t => {
+      const o = obstacle(t);
+      return o.y + o.h === groundY && o.h < 90;
+    });
+    const slideOk = ob.slideTypes.every(t => {
+      const o = obstacle(t), gap = groundY - (o.y + o.h);
+      return gap === ob[t].bottomGap &&
+        CONFIG.player.slideHeight < gap && CONFIG.player.height > gap;
+    });
+    const originalRandom = Math.random;
+    const picked = [];
+    try {
+      let acc = 0, total = types.reduce((n, t) => n + ob.types[t], 0);
+      for (const t of types) {
+        const center = (acc + ob.types[t] / 2) / total;
+        Math.random = () => center;
+        picked.push(weightedPick(ob.types));
+        acc += ob.types[t];
+      }
+    } finally { Math.random = originalRandom; }
+    const pickerOk = new Set(picked).size === types.length;
+    let drawOk = true, drawError = '';
+    try {
+      Game.startRun();
+      Game.obstacles = types.map((t, i) => Entities.obstacleAt(t, 160 + i * 110, groundY));
+      Game.coins.length = 0; Game.powerups.length = 0;
+      Entities.draw();
+    } catch (e) { drawOk = false; drawError = e.message; }
+    return { count: types.length, defsOk, classified, jumpOk, slideOk, pickerOk, drawOk, drawError };
+  })()`);
+  check('六种障碍都有完整尺寸与出现权重', p4.count === 6 && p4.defsOk, `${p4.count} 种`);
+  check('每种障碍只属于跳跃型或滑铲型', p4.classified, '分类互斥且覆盖全部障碍');
+  check('跳跃障碍全部落地且高度可跳过', p4.jumpOk);
+  check('滑铲障碍净空站在会撞、滑铲可通过', p4.slideOk);
+  check('随机权重能够抽到每一种障碍', p4.pickerOk);
+  check('新增障碍全部可绘制且不报错', p4.drawOk, p4.drawError);
+
+  console.log('\n[P5] 只读版本查询接口');
+  const p5 = await evalIn(send, `({
+    type: typeof window.getAppVersion,
+    returned: window.getAppVersion(),
+    constant: APP_VERSION
+  })`);
+  check('页面接口返回当前版本号', p5.type === 'function' && p5.returned === 'v0.2.0', p5.returned);
+  check('接口返回值与代码版本常量一致', p5.returned === p5.constant && /^v\d+\.\d+\.\d+$/.test(p5.constant), p5.constant);
+
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (e) {
   console.log('运行失败：' + e.message);
