@@ -7,6 +7,15 @@
 直接双击 `index.html`，或用任意静态服务器打开。手机端可运行 `启动手机端访问.bat`。
 键盘：`空格` / `↑` / `W` 跳跃，`↓` / `S` 滑铲，`P` 暂停，`M` 静音。
 
+## 难度节奏
+
+速度随跑程持续增加，从 340px/s 渐近提高到 780px/s，约 5500m、107 秒后达到上限。
+速度由里程分驱动，金币和冲刺奖励不会额外加速。
+
+障碍间距仿照 Chrome 小恐龙：最小间距由「障碍宽度 + 当前速度 × 反应系数」决定，
+最大间距为最小值的 2 倍。反应系数从开局的 1.15 秒降到满速的 0.65 秒，
+因此高速阶段更密集，但世界间距会同步增大，保留基本反应时间。
+
 ## 目录
 
 | 路径 | 作用 |
@@ -16,7 +25,7 @@
 | `docs/CONTRACT.md` | 工具层与存档的字段契约 |
 | `tools/` | 给助手用的受限工具层：`policy.json` 写死允许与禁止，`game-tool.mjs` 提供 `state/run/read/save-read` |
 | `scripts/` | 仓库自己的检查：规则检查、格式检查、质量门禁 |
-| `tests/` | 无头 Edge 跑的测试：契约、冒烟、手感、动效 |
+| `tests/` | 无头 Edge 跑的测试：契约、冒烟、手感、节奏、动效 |
 | `logs/` | 工具调用记录（`tool-calls.jsonl`） |
 
 ## 规则
@@ -48,7 +57,8 @@ node scripts/gate.mjs
 3. `node tests/contract.test.mjs` — 契约 22 项
 4. `node tests/smoke.mjs` — 冒烟 10 项
 5. `node tests/feel.test.mjs` — 跳跃规则 5 项
-6. `node tests/motion.test.mjs` — 减少动效 9 项
+6. `node tests/pacing.test.mjs` — 速度曲线与障碍间距 8 项
+7. `node tests/motion.test.mjs` — 减少动效 9 项
 
 任一项失败即整体失败，并停在该项。测试需要本机装有 Edge（可用 `EDGE_PATH` 指定路径），
 每个测试用随机调试端口启动无头实例，跑完结束整棵进程树。

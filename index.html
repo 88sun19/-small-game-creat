@@ -119,10 +119,13 @@ const CONFIG = {
     platformMaxLen: 520,   // 最长平台长度，推荐 380~700
   },
 
-  // 难度曲线：0（开局）→ 1（rampMeters 米后拉满），一切难度都由它驱动
+  // 地形难度曲线：0（开局）→ 1（rampMeters 米后拉满），驱动坑洞和地形变化
   difficulty: {
-    rampMeters: 2500,      // 多少米后难度拉满，调大=整体更平缓，推荐 1200~4000
-    curve: 1.35,           // 曲线指数，>1 前期更缓、后期才上来，推荐 1.0~2.0
+    rampMeters: 2500,      // 多少米后地形难度拉满，推荐 1200~4000
+    curve: 1.35,           // 地形曲线指数，>1 前期更缓、后期才上来，推荐 1.0~2.0
+    // Chrome 小恐龙按时间近似匀加速；等速帧下，速度随里程呈平方根增长。
+    speedRampMeters: 5500, // 从初速升到最高速约需跑多少米，推荐 4000~7000
+    speedCurve: 0.5,       // 0.5=先快后慢地逼近上限，推荐 0.45~0.65
   },
 
   // 阶段（每 1000m 换一次场景）
@@ -173,9 +176,11 @@ const CONFIG = {
 
   // 障碍
   obstacle: {
-    spawnGapMin: 320,      // 开局障碍最小间隔，推荐 260~420
-    spawnGapMax: 620,      // 开局障碍最大间隔，推荐 480~800
-    minGap: 260,           // 后期（难度拉满）的间隔，防止密到无法通过，推荐 180~280
+    // 仿 Chrome 小恐龙：最小间距 = 障碍宽度 + 当前速度 × 间距系数，最大为最小值 2 倍。
+    // 系数是障碍通过后的净反应时间（秒），随速度进度下降，障碍会越来越密。
+    gapCoefficientStart: 1.15, // 开局最小净反应时间，推荐 0.95~1.30
+    gapCoefficientEnd: 0.65,   // 满速最小净反应时间，推荐 0.55~0.75
+    gapRandomMultiplier: 2,    // 最大/最小间距倍率，Chrome 小恐龙使用 2，推荐 1.6~2.2
     antiComboGap: 180,     // 小于此距离内不允许「横梁」与「箱/刺」相邻（避免无解连段）
     types: { box: 40, spike: 34, bar: 26 }, // 三种障碍出现权重
     box:   { width: 40, height: 56 },   // 地面箱子：需要跳
@@ -717,10 +722,29 @@ const Game = {
     this.flash = 1;
   },
 
-  // 难度系数 0→1：由距离驱动，曲线指数让前期爬升更缓
+  // 地形难度系数 0→1：由距离驱动，曲线指数让前期爬升更缓
   difficulty() {
     const t = clamp(this.distance / CONFIG.difficulty.rampMeters, 0, 1);
     return Math.pow(t, CONFIG.difficulty.curve);
+  },
+
+  // 速度进度 0→1：用平方根模拟小恐龙的近似匀加速，里程越远速度越接近上限
+  speedProgress(meters = this.distance) {
+    const t = clamp(meters / CONFIG.difficulty.speedRampMeters, 0, 1);
+    return Math.pow(t, CONFIG.difficulty.speedCurve);
+  },
+
+  speedAtDistance(meters = this.distance) {
+    return lerp(CONFIG.world.baseSpeed, CONFIG.world.maxSpeed, this.speedProgress(meters));
+  },
+
+  // Chrome 小恐龙式障碍间距：障碍越宽、速度越快，所需世界距离越大；
+  // 系数随进度下降，使净反应时间逐步缩短，避免只用固定像素间距造成后期无解连段。
+  obstacleGapRange(width, speed = this.speed, progress = this.speedProgress()) {
+    const ob = CONFIG.obstacle;
+    const coefficient = lerp(ob.gapCoefficientStart, ob.gapCoefficientEnd, clamp(progress, 0, 1));
+    const min = Math.round(width + Math.max(0, speed) * coefficient);
+    return { min, max: Math.round(min * ob.gapRandomMultiplier) };
   },
 
   currentSpeed() {
@@ -1617,11 +1641,6 @@ const Entities = {
     }
     Game.nextCoinX = cx;
 
-    // 障碍：间隔随难度收紧
-    const diff = Game.difficulty();
-    const gapMin = lerp(ob.spawnGapMin, ob.minGap, diff);
-    const gapMax = Math.max(gapMin + 60, lerp(ob.spawnGapMax, ob.minGap + 160, diff));
-
     // 起跳落地区留缓冲（P0-4）：满速一次跳跃水平跨距约 460px、最宽坑 155px，
     // 所以「紧跟在坑后」的平台前 340px 不放障碍；尽头是坑时最后 260px 也留空。
     // 否则会出现「刚落地就撞上」与「滑铲完来不及起跳」两种无解情况。
@@ -1650,7 +1669,8 @@ const Entities = {
       o.dead = false; o.hit = false;
       Game.obstacles.push(o);
       prevType = type; prevX = ox2;
-      ox2 += rand(gapMin, gapMax);
+      const gap = Game.obstacleGapRange(o.w);
+      ox2 += rand(gap.min, gap.max);
     }
     Game.nextObstacleX = ox2;
 
@@ -1989,7 +2009,7 @@ function updatePlaying(dt) {
   const speed = Game.currentSpeed();
   p.x += speed * dt;
   Game.distance = p.x / CONFIG.world.pixelsPerMeter;
-  Game.speed = lerp(CONFIG.world.baseSpeed, CONFIG.world.maxSpeed, Game.difficulty());
+  Game.speed = Game.speedAtDistance(Game.distance);
   Game.score = Math.floor(Game.distance * CONFIG.score.perMeter) + Game.coinScore + Game.bonusScore;
 
   // 阶段推进（每 metersPerStage 米换场景）
