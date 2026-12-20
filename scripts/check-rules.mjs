@@ -44,7 +44,33 @@ function gitPaths(args) {
   return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
 }
 
+function inGitWorkTree() {
+  try {
+    return execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+      cwd: ROOT, encoding: 'utf8',
+    }).trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function walkFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(abs, out);
+    else if (entry.isFile()) out.push(path.relative(ROOT, abs).replace(/\\/g, '/'));
+  }
+  return out;
+}
+
 function changedFiles() {
+  // 课程收集的是 git archive 源码包：解压后没有 .git，仍要能检查全部交付文件。
+  if (!inGitWorkTree()) {
+    if (MODE === 'staged') return [];
+    notes.push('未发现 .git：按源码包模式检查全部交付文件');
+    return walkFiles(ROOT);
+  }
   const set = new Set();
   const staged = gitPaths(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z']);
   staged.forEach(f => set.add(f));
