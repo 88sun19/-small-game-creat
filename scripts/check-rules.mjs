@@ -47,7 +47,7 @@ function gitPaths(args) {
 function inGitWorkTree() {
   try {
     return execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
-      cwd: ROOT, encoding: 'utf8',
+      cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim() === 'true';
   } catch {
     return false;
