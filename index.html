@@ -73,7 +73,7 @@
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.2';
+const APP_VERSION = 'v0.2.3';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -95,6 +95,7 @@ const CONFIG = {
     doubleJumpVelocity: -740, // 二段跳初速度，推荐 620~860
     coyoteTime: 0.09,      // 土狼时间：刚离开平台仍算「在地面」的宽限（秒），推荐 0.06~0.12
     jumpBufferTime: 0.10,  // 落地缓冲：落地前按下跳跃，落地瞬间自动起跳（秒），推荐 0.08~0.14
+    pitFallDepth: 12,     // 无地面时低于上一台面多少像素即判掉坑，推荐 8~20
     fallGravityMultiplier: 1.3, // 下落时重力倍率（>1 让跳跃更利落），推荐 1.0~1.8
     slideDuration: 0.5,    // 滑铲持续时间（秒），推荐 0.35~0.8
     invincibleDuration: 1.2, // 受击后无敌时间（秒），推荐 0.8~2.0
@@ -657,6 +658,7 @@ const Game = {
     x: 0, y: 0, vy: 0,
     w: CONFIG.player.width, h: CONFIG.player.height,
     onGround: false, jumps: 0,
+    lastGroundY: CONFIG.world.groundY, // 最近一次站稳的台面高度，用于识别真正落入坑中
     coyote: 0,          // 土狼时间剩余（秒）：>0 时仍允许一段跳
     jumpBuffer: 0,      // 跳跃缓冲剩余（秒）：>0 表示最近按下过跳跃键
     sliding: false, slideTimer: 0,
@@ -682,6 +684,7 @@ const Game = {
 
     const p = this.player;
     p.x = 0; p.hp = CONFIG.player.maxHp; p.vy = 0; p.onGround = true;
+    p.lastGroundY = CONFIG.world.groundY;
     p.sliding = false; p.slideTimer = 0; p.jumps = 0; p.invincible = 0; p.squash = 1;
     p.coyote = CONFIG.player.coyoteTime; p.jumpBuffer = 0;
     // 上一局可能在滑铲状态下死亡，必须把碰撞盒恢复成站立尺寸
@@ -2122,7 +2125,7 @@ function updatePlaying(dt) {
     if (p.vy >= 0 && p.y + p.h >= gy) {
       p.y = gy - p.h; p.vy = 0;
       if (!p.onGround) { p.squash = 1.25; Particles.spawn(p.x + p.w / 2, gy, 5, 'rgba(255,255,255,.5)', { spread: 60, up: 40, life: 0.25 }); }
-      p.onGround = true; p.jumps = 0; p.coyote = CONFIG.player.coyoteTime;
+      p.onGround = true; p.jumps = 0; p.coyote = CONFIG.player.coyoteTime; p.lastGroundY = gy;
     } else if (p.y + p.h < gy - 1) {
       p.onGround = false;
       p.coyote = Math.max(0, p.coyote - dt);
@@ -2133,6 +2136,12 @@ function updatePlaying(dt) {
     // 落到更低一层平台时也不会触发落地的挤压与粒子。
     p.onGround = false;
     p.coyote = Math.max(0, p.coyote - dt);
+    // 仍在坑口上方时可以正常跨过；一旦下落低于离开的台面并超过安全深度，立即判掉坑。
+    // 旧实现等到屏幕底部才判失败，窄坑中角色会先跑到下一平台重新落地，像被“弹回地面”。
+    if (p.vy >= 0 && p.y + p.h > p.lastGroundY + CONFIG.player.pitFallDepth) {
+      Game.gameOver('fall');
+      return;
+    }
   }
 
   // 掉出屏幕底部 = 掉坑即死（冲刺/无敌都不免疫掉坑）

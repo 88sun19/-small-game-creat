@@ -3,5 +3,6 @@
   "tests/smoke.mjs": 10,
   "tests/feel.test.mjs": 5,
   "tests/pacing.test.mjs": 16,
+  "tests/pit.test.mjs": 4,
   "tests/motion.test.mjs": 9
 }
