@@ -175,8 +175,44 @@ try {
     returned: window.getAppVersion(),
     constant: APP_VERSION
   })`);
-  check('页面接口返回当前版本号', p5.type === 'function' && p5.returned === 'v0.2.3', p5.returned);
+  check('页面接口返回当前版本号', p5.type === 'function' && p5.returned === 'v0.2.4', p5.returned);
   check('接口返回值与代码版本常量一致', p5.returned === p5.constant && /^v\d+\.\d+\.\d+$/.test(p5.constant), p5.constant);
+
+  console.log('\n[P6] 后期最短平台仍能生成障碍');
+  const p6 = await evalIn(send, `(() => {
+    Game.startRun();
+    Game.obstacles.length = 0;
+    Game.coins.length = 0;
+    Game.powerups.length = 0;
+    Game.nextObstacleX = 0;
+    Entities.populate(0, CONFIG.world.platformMinLen, CONFIG.world.groundY, true, true);
+    return {
+      platformMinLen: CONFIG.world.platformMinLen,
+      count: Game.obstacles.length,
+      types: Game.obstacles.map(o => o.type)
+    };
+  })()`);
+  check('前后都是坑时最短平台仍至少有一个障碍', p6.count >= 1,
+    `minLen=${p6.platformMinLen} types=${p6.types.join(',') || '无'}`);
+
+  console.log('\n[P7] 六种障碍在连续类型轮次中都能出现');
+  const p7 = await evalIn(send, `(() => {
+    if (typeof Game.nextObstacleType !== 'function') return { available: false };
+    const ob = CONFIG.obstacle;
+    const bagSize = Object.values(ob.types).reduce((a, b) => a + b, 0);
+    Game.startRun();
+    const cycles = [];
+    for (let c = 0; c < 2; c++) {
+      const picked = [];
+      for (let i = 0; i < bagSize; i++) picked.push(Game.nextObstacleType());
+      cycles.push([...new Set(picked)].sort());
+    }
+    return { available: true, bagSize, cycles, expected: Object.keys(ob.types).sort() };
+  })()`);
+  check('存在受控的类型轮次机制', p7.available === true);
+  check('每个完整轮次都包含六种障碍',
+    p7.cycles?.length === 2 && p7.cycles.every(c => JSON.stringify(c) === JSON.stringify(p7.expected)),
+    `cycles=${JSON.stringify(p7.cycles)}`);
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (e) {

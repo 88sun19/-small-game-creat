@@ -17,7 +17,9 @@
 因此高速阶段更密集，但世界间距会同步增大，保留基本反应时间。
 
 障碍共 6 种：箱子、尖刺、双层木箱、宽尖刺群需要跳跃；悬空横梁和低矮门楣需要滑铲。
-页面提供只读版本查询接口 `getAppVersion()`，当前发布版本为 `v0.2.3`。
+每轮障碍类型先装入洗牌袋再抽取，完整轮次保证六种都出现；最短平台 700px，
+即使前后都是坑，扣除 340px 落地区与 260px 起跳区后仍能放置障碍。
+页面提供只读版本查询接口 `getAppVersion()`，当前发布版本为 `v0.2.4`。
 跑进坑且下落超过最后站立台面 12px 会立即结算，正常起跳跨坑不会被误判。
 
 ## 目录
@@ -61,7 +63,7 @@ node scripts/gate.mjs
 3. `node tests/contract.test.mjs` — 契约 22 项
 4. `node tests/smoke.mjs` — 冒烟 10 项
 5. `node tests/feel.test.mjs` — 跳跃规则 5 项
-6. `node tests/pacing.test.mjs` — 速度、障碍种类与版本接口 16 项
+6. `node tests/pacing.test.mjs` — 速度、障碍覆盖与版本接口 19 项
 7. `node tests/pit.test.mjs` — 立即掉坑结算与正常跨坑 4 项
 8. `node tests/motion.test.mjs` — 减少动效 9 项
 
