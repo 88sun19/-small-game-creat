@@ -73,7 +73,7 @@
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.4';
+const APP_VERSION = 'v0.2.5';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -157,6 +157,8 @@ const CONFIG = {
     spawnGapMin: 220,      // 金币串之间的最小间隔
     spawnGapMax: 430,      // 金币串之间的最大间隔
     arcChance: 0.45,       // 金币串呈弧形（跳跃引导线）的概率
+    arcStart: 0.08,        // 弧线从完整跳跃轨迹的哪个进度开始，推荐 0.05~0.15
+    arcEnd: 0.92,          // 弧线到完整跳跃轨迹的哪个进度结束，推荐 0.85~0.95
   },
 
   // 道具
@@ -779,6 +781,30 @@ const Game = {
       this.obstacleBag = bag;
     }
     return this.obstacleBag.pop();
+  },
+
+  // 按玩家一次跳跃的真实运动生成引导金币：上升用普通重力，越过最高点后用下落重力。
+  coinArcPoints(takeoffX, count, groundY, speed = this.speedAtDistance(takeoffX / CONFIG.world.pixelsPerMeter)) {
+    const p = CONFIG.player, c = CONFIG.coin;
+    const upGravity = p.gravity;
+    const downGravity = p.gravity * p.fallGravityMultiplier;
+    const v0 = -p.jumpVelocity;
+    const upTime = v0 / upGravity;
+    const apexHeight = v0 * v0 / (2 * upGravity);
+    const downTime = Math.sqrt(2 * apexHeight / downGravity);
+    const flightTime = upTime + downTime;
+    const landCenterY = groundY - p.height / 2;
+    const secondsStart = flightTime * c.arcStart;
+    const secondsEnd = flightTime * c.arcEnd;
+    const points = [];
+    for (let i = 0; i < count; i++) {
+      const t = lerp(secondsStart, secondsEnd, i / Math.max(1, count - 1));
+      const y = t <= upTime
+        ? landCenterY - v0 * t + 0.5 * upGravity * t * t
+        : landCenterY - apexHeight + 0.5 * downGravity * (t - upTime) * (t - upTime);
+      points.push({ x: takeoffX + speed * t, y });
+    }
+    return points;
   },
 
   currentSpeed() {
@@ -1674,14 +1700,24 @@ const Entities = {
     while (cx < x1 - 60) {
       const count = randInt(c.clusterMin, c.clusterMax);
       const arc = Math.random() < c.arcChance;
-      const baseY = groundY - rand(40, 130);
-      for (let i = 0; i < count; i++) {
-        const ox = cx + i * rand(c.gapMin, c.gapMax);
-        if (ox > x1 - 20) break;
-        const oy = arc ? baseY - Math.sin((i / (count - 1)) * Math.PI) * 60 : baseY;
-        Game.coins.push({ x: ox, y: oy, r: c.radius, taken: false, phase: Math.random() * 6.28 });
+      let lastX = cx;
+      if (arc) {
+        const points = Game.coinArcPoints(cx, count, groundY);
+        for (const pt of points) {
+          if (pt.x > x1 - 20) break;
+          Game.coins.push({ x: pt.x, y: pt.y, r: c.radius, taken: false, phase: Math.random() * 6.28 });
+          lastX = pt.x;
+        }
+      } else {
+        const baseY = groundY - rand(40, 130);
+        for (let i = 0; i < count; i++) {
+          const ox = cx + i * rand(c.gapMin, c.gapMax);
+          if (ox > x1 - 20) break;
+          Game.coins.push({ x: ox, y: baseY, r: c.radius, taken: false, phase: Math.random() * 6.28 });
+          lastX = ox;
+        }
       }
-      cx += count * 42 + rand(c.spawnGapMin, c.spawnGapMax);
+      cx = Math.max(cx + count * 42, lastX + 42) + rand(c.spawnGapMin, c.spawnGapMax);
     }
     Game.nextCoinX = cx;
 

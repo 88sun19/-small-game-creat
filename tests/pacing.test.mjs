@@ -175,7 +175,7 @@ try {
     returned: window.getAppVersion(),
     constant: APP_VERSION
   })`);
-  check('页面接口返回当前版本号', p5.type === 'function' && p5.returned === 'v0.2.4', p5.returned);
+  check('页面接口返回当前版本号', p5.type === 'function' && p5.returned === 'v0.2.5', p5.returned);
   check('接口返回值与代码版本常量一致', p5.returned === p5.constant && /^v\d+\.\d+\.\d+$/.test(p5.constant), p5.constant);
 
   console.log('\n[P6] 后期最短平台仍能生成障碍');
