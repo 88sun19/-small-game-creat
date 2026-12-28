@@ -73,7 +73,7 @@
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.6';
+const APP_VERSION = 'v0.2.7';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -95,7 +95,6 @@ const CONFIG = {
     doubleJumpVelocity: -740, // 二段跳初速度，推荐 620~860
     coyoteTime: 0.09,      // 土狼时间：刚离开平台仍算「在地面」的宽限（秒），推荐 0.06~0.12
     jumpBufferTime: 0.10,  // 落地缓冲：落地前按下跳跃，落地瞬间自动起跳（秒），推荐 0.08~0.14
-    pitFallDepth: 12,     // 无地面时低于上一台面多少像素即判掉坑，推荐 8~20
     fallGravityMultiplier: 1.3, // 下落时重力倍率（>1 让跳跃更利落），推荐 1.0~1.8
     slideDuration: 0.5,    // 滑铲持续时间（秒），推荐 0.35~0.8
     invincibleDuration: 1.2, // 受击后无敌时间（秒），推荐 0.8~2.0
@@ -115,9 +114,9 @@ const CONFIG = {
     groundY: 430,          // 基准地面顶部 y 坐标，推荐 380~460
     levelOffsets: [0, -46, -92], // 平台相对基准地面的高度变体（负=更高）
     chunkLength: 820,      // 单个地形块长度，推荐 600~1000
-    pitMinWidth: 70,       // 最窄坑宽，推荐 50~110
-    pitMaxWidth: 95,       // 开局最宽坑宽，推荐 70~130
-    pitMaxLimit: 155,      // 后期最宽坑宽，必须明显小于「跑速 × 滞空时间」，推荐 130~190
+    pitMinWidth: 180,      // 最窄坑宽：不让水平惯性自然落入下一平台，推荐 170~220
+    pitMaxWidth: 260,      // 开局最宽坑宽，推荐 230~290
+    pitMaxLimit: 320,      // 后期最宽坑宽：基础速度下二段跳也必须可通过，推荐 280~340
     pitChanceStart: 0.20,  // 开局每个平台后出现坑的概率（前期坑很少），推荐 0.05~0.4
     pitChanceEnd: 0.95,    // 后期出现坑的概率，推荐 0.7~1.0
     platformMinLen: 700,   // 最短平台长度：扣除前后坑洞缓冲后仍能放障碍，推荐 680~850
@@ -666,7 +665,6 @@ const Game = {
     x: 0, y: 0, vy: 0,
     w: CONFIG.player.width, h: CONFIG.player.height,
     onGround: false, jumps: 0,
-    lastGroundY: CONFIG.world.groundY, // 最近一次站稳的台面高度，用于识别真正落入坑中
     coyote: 0,          // 土狼时间剩余（秒）：>0 时仍允许一段跳
     jumpBuffer: 0,      // 跳跃缓冲剩余（秒）：>0 表示最近按下过跳跃键
     sliding: false, slideTimer: 0,
@@ -692,7 +690,6 @@ const Game = {
 
     const p = this.player;
     p.x = 0; p.hp = CONFIG.player.maxHp; p.vy = 0; p.onGround = true;
-    p.lastGroundY = CONFIG.world.groundY;
     p.sliding = false; p.slideTimer = 0; p.jumps = 0; p.invincible = 0; p.squash = 1;
     p.coyote = CONFIG.player.coyoteTime; p.jumpBuffer = 0;
     // 上一局可能在滑铲状态下死亡，必须把碰撞盒恢复成站立尺寸
@@ -1722,7 +1719,7 @@ const Entities = {
     }
     Game.nextCoinX = cx;
 
-    // 起跳落地区留缓冲（P0-4）：满速一次跳跃水平跨距约 460px、最宽坑 155px，
+    // 起跳落地区留缓冲（P0-4）：满速一次跳跃水平跨距约 460px、最宽坑 320px 需二段跳，
     // 所以「紧跟在坑后」的平台前 340px 不放障碍；尽头是坑时最后 260px 也留空。
     // 否则会出现「刚落地就撞上」与「滑铲完来不及起跳」两种无解情况。
     const lead = afterPit ? ob.leadAfterPit : ob.lead;
@@ -2019,7 +2016,7 @@ const Powerups = {
 };
 
 /* ==========================================================================
- *  13. 碰撞与规则（掉坑即死 / 撞障碍扣血 / 护盾优先消耗 / 冲刺无敌撞飞）
+ *  13. 碰撞与规则（无跳跃可救时掉坑即死 / 撞障碍扣血 / 护盾优先消耗 / 冲刺无敌撞飞）
  * ========================================================================== */
 const Collisions = {
   update(dt) {
@@ -2106,6 +2103,24 @@ function endSlide(p) {
   p.h = CONFIG.player.height;
 }
 
+// 没有可用跳跃时，沿当前重力轨迹探测是否仍能实际落到某块平台。
+// 只接受“脚底从台面上方越过台面”的落地，深陷平台下方后不能靠位置穿越被吸回地面。
+function canLandFromFall(p, speed) {
+  const dt = 1 / 120;
+  let x = p.x, y = p.y, vy = p.vy;
+  for (let i = 0; i < 240; i++) {
+    const prevFeet = y + p.h;
+    const g = CONFIG.player.gravity * (vy > 0 ? CONFIG.player.fallGravityMultiplier : 1);
+    vy += g * dt;
+    y += vy * dt;
+    x += speed * dt;
+    const gy = World.groundAt(x + p.w / 2);
+    if (gy !== null && vy >= 0 && prevFeet <= gy && y + p.h >= gy) return true;
+    if (y > CONFIG.screen.height + 60) return false;
+  }
+  return false;
+}
+
 function updatePlaying(dt) {
   const p = Game.player;
 
@@ -2167,6 +2182,7 @@ function updatePlaying(dt) {
   }
 
   // 重力（下落时额外加重，跳跃更利落不飘）
+  const prevFeet = p.y + p.h;
   const g = CONFIG.player.gravity * (p.vy > 0 ? CONFIG.player.fallGravityMultiplier : 1);
   p.vy += g * dt;
   p.y += p.vy * dt;
@@ -2177,10 +2193,10 @@ function updatePlaying(dt) {
   // 一帧内会越过这个窗口，角色就穿进台体继续下坠、最后被判掉坑。
   const gy = World.groundAt(p.x + p.w / 2);
   if (gy !== null) {
-    if (p.vy >= 0 && p.y + p.h >= gy) {
+    if (p.vy >= 0 && prevFeet <= gy && p.y + p.h >= gy) {
       p.y = gy - p.h; p.vy = 0;
       if (!p.onGround) { p.squash = 1.25; Particles.spawn(p.x + p.w / 2, gy, 5, 'rgba(255,255,255,.5)', { spread: 60, up: 40, life: 0.25 }); }
-      p.onGround = true; p.jumps = 0; p.coyote = CONFIG.player.coyoteTime; p.lastGroundY = gy;
+      p.onGround = true; p.jumps = 0; p.coyote = CONFIG.player.coyoteTime;
     } else if (p.y + p.h < gy - 1) {
       p.onGround = false;
       p.coyote = Math.max(0, p.coyote - dt);
@@ -2191,9 +2207,8 @@ function updatePlaying(dt) {
     // 落到更低一层平台时也不会触发落地的挤压与粒子。
     p.onGround = false;
     p.coyote = Math.max(0, p.coyote - dt);
-    // 仍在坑口上方时可以正常跨过；一旦下落低于离开的台面并超过安全深度，立即判掉坑。
-    // 旧实现等到屏幕底部才判失败，窄坑中角色会先跑到下一平台重新落地，像被“弹回地面”。
-    if (p.vy >= 0 && p.y + p.h > p.lastGroundY + CONFIG.player.pitFallDepth) {
+    const jumpAvailable = p.jumps === 1 || (p.jumps === 0 && p.coyote > 0);
+    if (!jumpAvailable && !canLandFromFall(p, speed)) {
       Game.gameOver('fall');
       return;
     }

@@ -55,7 +55,7 @@ const evalIn = (send, expr) => send('Runtime.evaluate', { expression: expr, awai
 const SCENE = `
 Game.startRun();
 Game.segments.length = 0;
-Game.segments.push({ x0: -400, x1: 400, y: 430 }, { x0: 470, x1: 1200, y: 430 });
+Game.segments.push({ x0: -400, x1: 400, y: 430 }, { x0: 720, x1: 1600, y: 430 });
 Game.worldEndX = 1200;
 World.lastY = 430;
 World.afterPit = true;
@@ -84,24 +84,72 @@ try {
       center: Math.round(__p.x + __p.w / 2), platform: 430
     };
   })()`);
-  check('不跳起而跑进窄坑会立即失败', fall.state === 'over' && fall.reason === 'fall',
+  check('不跳起而跑进最宽坑会在到达右平台前失败', fall.state === 'over' && fall.reason === 'fall',
     `state=${fall.state} reason=${fall.reason} x=${fall.x} feet=${fall.feet}`);
-  check('失败发生在角色跑到右侧平台之前', fall.state === 'over' && fall.center < 470,
+  check('失败发生在角色跑到右侧平台之前', fall.state === 'over' && fall.center < 720,
     `center=${fall.center}`);
 
   const jump = await evalIn(send, `(() => {
     ${SCENE}
     Input.jumpQueued = true;
+    let doubled = false;
     let frames = 0;
-    for (; frames < 120 && Game.state === 'playing'; frames++) updatePlaying(1 / 120);
+    for (; frames < 240 && Game.state === 'playing'; frames++) {
+      if (!doubled && __p.jumps === 1 && __p.vy > 150) {
+        Input.jumpQueued = true;
+        doubled = true;
+      }
+      updatePlaying(1 / 120);
+    }
+    return {
+      frames, state: Game.state, reason: Game.deathReason,
+      x: Math.round(__p.x), onGround: __p.onGround, feet: Math.round(__p.y + __p.h), doubled
+    };
+  })()`);
+  check('二段跳能跨过配置允许的最宽坑', jump.state === 'playing' && jump.x > 700 && jump.doubled,
+    `x=${jump.x} doubled=${jump.doubled} state=${jump.state}`);
+  check('跨坑后重新落稳在右侧平台', jump.state === 'playing' && jump.onGround && jump.feet === 430,
+    `x=${jump.x} onGround=${jump.onGround} feet=${jump.feet}`);
+
+  const rescue = await evalIn(send, `(() => {
+    ${SCENE}
+    __p.x = 550; __p.y = 430 - __p.h + 20; __p.vy = 300;
+    __p.onGround = false; __p.jumps = 1; __p.coyote = 0;
+    Input.jumpQueued = true;
+    let frames = 0;
+    for (; frames < 180 && Game.state === 'playing'; frames++) updatePlaying(1 / 120);
     return {
       frames, state: Game.state, reason: Game.deathReason,
       x: Math.round(__p.x), onGround: __p.onGround, feet: Math.round(__p.y + __p.h)
     };
   })()`);
-  check('正常起跳跨过同一个坑不会被误判', jump.state === 'playing' && jump.x > 470, `x=${jump.x} state=${jump.state}`);
-  check('跨坑后重新落稳在右侧平台', jump.state === 'playing' && jump.x > 470 && jump.onGround && jump.feet === 430,
-    `x=${jump.x} onGround=${jump.onGround} feet=${jump.feet}`);
+  check('已低于台面但保留二段跳时仍能按跳救回平台',
+    rescue.state === 'playing' && rescue.x > 700 && rescue.onGround && rescue.feet === 430,
+    `state=${rescue.state} x=${rescue.x} onGround=${rescue.onGround} feet=${rescue.feet}`);
+
+  const exhausted = await evalIn(send, `(() => {
+    ${SCENE}
+    __p.x = 500; __p.y = 430 - __p.h + 20; __p.vy = 300;
+    __p.onGround = false; __p.jumps = 2; __p.coyote = 0;
+    let frames = 0;
+    for (; frames < 120 && Game.state === 'playing'; frames++) updatePlaying(1 / 120);
+    return {
+      frames, state: Game.state, reason: Game.deathReason,
+      x: Math.round(__p.x), bottom: Math.round(__p.y + __p.h)
+    };
+  })()`);
+  check('两次跳跃都用完且轨迹无法落回平台时立即失败',
+    exhausted.state === 'over' && exhausted.reason === 'fall' && exhausted.bottom < 600,
+    `state=${exhausted.state} reason=${exhausted.reason} bottom=${exhausted.bottom}`);
+
+  const widths = await evalIn(send, `({
+    min: CONFIG.world.pitMinWidth,
+    baseMax: CONFIG.world.pitMaxWidth,
+    limit: CONFIG.world.pitMaxLimit
+  })`);
+  check('坑洞宽度已加宽且保留变化范围',
+    widths.min >= 180 && widths.baseMax > widths.min && widths.limit > widths.baseMax && widths.limit <= 320,
+    `${widths.min}~${widths.baseMax}px，后期上限 ${widths.limit}px`);
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (e) {
