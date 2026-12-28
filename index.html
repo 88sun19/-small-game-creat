@@ -73,7 +73,7 @@
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.5';
+const APP_VERSION = 'v0.2.6';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -1709,7 +1709,8 @@ const Entities = {
           lastX = pt.x;
         }
       } else {
-        const baseY = groundY - rand(40, 130);
+        // 水平金币贴在正常站立角色的身体中心，玩家不跳即可直接吃到。
+        const baseY = groundY - CONFIG.player.height / 2;
         for (let i = 0; i < count; i++) {
           const ox = cx + i * rand(c.gapMin, c.gapMax);
           if (ox > x1 - 20) break;

@@ -123,6 +123,22 @@ try {
   check('地图生成器实际使用新的金币弧线', wiring.available && wiring.calls > 0 && wiring.placed.length === 3,
     wiring.available ? `calls=${wiring.calls} placed=${wiring.placed.length}` : '未实现');
 
+  const straight = await evalIn(send, `(() => {
+    Game.startRun();
+    Game.obstacles.length = 0; Game.coins.length = 0; Game.powerups.length = 0;
+    Game.nextCoinX = 420;
+    CONFIG.coin.clusterMin = 3; CONFIG.coin.clusterMax = 3; CONFIG.coin.arcChance = 0;
+    Entities.populate(0, 700, CONFIG.world.groundY, false, false);
+    const ys = Game.coins.filter(c => c.x >= 420 && c.x < 600).map(c => c.y);
+    return {
+      ys,
+      expectedY: CONFIG.world.groundY - CONFIG.player.height / 2
+    };
+  })()`);
+  check('水平金币与角色正常站立时的身体中心同高',
+    straight.ys.length === 3 && straight.ys.every(y => y === straight.expectedY),
+    `coins=${straight.ys.map(v => v.toFixed(1)).join(',')} expected=${straight.expectedY}`);
+
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
 } catch (e) {
   console.log('运行失败：' + e.message);

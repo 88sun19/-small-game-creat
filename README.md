@@ -20,7 +20,8 @@
 每轮障碍类型先装入洗牌袋再抽取，完整轮次保证六种都出现；最短平台 700px，
 即使前后都是坑，扣除 340px 落地区与 260px 起跳区后仍能放置障碍。
 空中金币弧按玩家真实单次跳跃的初速度、上升/下落重力和当前跑速计算，高速时水平跨度自然拉长。
-页面提供只读版本查询接口 `getAppVersion()`，当前发布版本为 `v0.2.5`。
+水平金币固定对齐角色正常站立时的身体中心，不跳即可直接吃到。
+页面提供只读版本查询接口 `getAppVersion()`，当前发布版本为 `v0.2.6`。
 跑进坑且下落超过最后站立台面 12px 会立即结算，正常起跳跨坑不会被误判。
 
 ## 目录
@@ -66,7 +67,7 @@ node scripts/gate.mjs
 5. `node tests/feel.test.mjs` — 跳跃规则 5 项
 6. `node tests/pacing.test.mjs` — 速度、障碍覆盖与版本接口 19 项
 7. `node tests/pit.test.mjs` — 立即掉坑结算与正常跨坑 4 项
-8. `node tests/coin.test.mjs` — 跳跃金币弧与生成器接线 5 项
+8. `node tests/coin.test.mjs` — 跳跃金币弧、水平高度与生成器接线 6 项
 9. `node tests/motion.test.mjs` — 减少动效 9 项
 
 任一项失败即整体失败，并停在该项。测试需要本机装有 Edge（可用 `EDGE_PATH` 指定路径），
