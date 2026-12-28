@@ -49,12 +49,20 @@
     }
     .rotate-hint p{ font-size:20px; font-weight:700; letter-spacing:3px; }
     .rotate-hint small{ font-size:13px; color:#8E9CB0; letter-spacing:.5px; }
+    #continue-portrait{
+      min-width:168px; height:44px; padding:0 22px;
+      border:1px solid rgba(255,208,135,.55); border-radius:22px;
+      background:linear-gradient(180deg,#FF9856,#F36B2E); color:#fff;
+      font:700 15px/1 "PingFang SC","Microsoft YaHei",sans-serif;
+      box-shadow:0 10px 24px rgba(0,0,0,.28); cursor:pointer;
+    }
     .rotate-ring{
       width:62px; height:62px; border-radius:50%;
       border:3px solid rgba(255,176,32,.28); border-top-color:var(--gold);
       animation:hint-spin 1.7s linear infinite;
     }
   }
+  body.allow-portrait .rotate-hint{ display:none !important; }
   @keyframes hint-spin{ to{ transform:rotate(360deg); } }
 </style>
 </head>
@@ -66,14 +74,15 @@
 <div class="rotate-hint">
   <div class="rotate-ring"></div>
   <p>请横屏游玩</p>
-  <small>把手机横过来，画面才会铺满</small>
+  <small>横过来画面更清楚；无法旋转也可以继续</small>
+  <button id="continue-portrait" type="button">继续竖屏游玩</button>
 </div>
 
 <script>
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.8';
+const APP_VERSION = 'v0.2.9';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -824,6 +833,7 @@ const Render = {
   cssW: 0, cssH: 0,  // 上一次应用到画布的 CSS 尺寸
   touchMode: false,  // 是否触屏设备（决定是否画虚拟按键）
   portrait: false,   // 是否竖屏（竖屏+触屏时暂停推进，交给遮罩引导横屏）
+  allowPortrait: false, // 用户明确选择继续竖屏后不再阻断
 
   // 环境探测：媒体查询在个别安卓 WebView 上不准，再用宽高比较兜底
   measureEnv() {
@@ -831,8 +841,8 @@ const Render = {
     this.portrait = window.innerHeight > window.innerWidth;
   },
 
-  // 竖屏触屏时冻结逻辑推进：画面停在原处，转回横屏即可继续
-  blockedByPortrait() { return this.touchMode && this.portrait; },
+  // 首次竖屏时提示；用户选择继续竖屏后解除阻断
+  blockedByPortrait() { return this.touchMode && this.portrait && !this.allowPortrait; },
 
   // 逻辑分辨率恒定为 960×540，任何机型的可见范围完全一致。
   // 画布 CSS 尺寸按可用区域等比适配：竖屏手机上下留边、桌面则放大到可用上限，
@@ -2320,6 +2330,12 @@ Render.resize();
 window.addEventListener('resize', () => Render.resize());
 // 旋转后浏览器视口尺寸不会立刻稳定，延迟一拍再量
 window.addEventListener('orientationchange', () => setTimeout(() => Render.resize(), 250));
+document.getElementById('continue-portrait').addEventListener('click', (e) => {
+  e.stopPropagation();
+  Render.allowPortrait = true;
+  document.body.classList.add('allow-portrait');
+  Render.resize();
+});
 requestAnimationFrame(Loop.frame.bind(Loop));
 </script>
 </body>

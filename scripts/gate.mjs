@@ -17,6 +17,7 @@ const STEPS = [
   { name: '节奏与障碍测试（19 项）', cmd: 'node', args: ['tests/pacing.test.mjs'] },
   { name: '掉坑测试（宽度/空中恢复/无法返回 8 项）', cmd: 'node', args: ['tests/pit.test.mjs'] },
   { name: '金币轨迹测试（物理弧线/水平高度 6 项）', cmd: 'node', args: ['tests/coin.test.mjs'] },
+  { name: '手机竖屏测试（提示/继续/触屏 5 项）', cmd: 'node', args: ['tests/mobile.test.mjs'] },
   { name: '动效测试（减少动效偏好）', cmd: 'node', args: ['tests/motion.test.mjs'] },
 ];
 

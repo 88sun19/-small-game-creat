@@ -26,6 +26,7 @@
 | 掉坑修复：加宽坑洞、禁止深陷吸回，跑出平台后仍保留恢复跳与二段跳 | 已完成（本次修复） |
 | 障碍覆盖修复：平台留出生成空间，六种障碍按洗牌袋轮流出现 | 已完成（本次修复） |
 | 金币修复：空中弧沿真实跳跃轨迹，水平金币对齐站立角色中心 | 已完成（本次修复） |
+| 手机竖屏兜底：保留横屏建议，同时允许明确选择继续竖屏游玩 | 已完成（本次修复） |
 | 报告 03 的 P1（新皮肤、每日词缀、商店详情大图）与 P2 | 未开始 |
 
 现在能跑的东西：菜单 → 开局 → 死亡结算 → 商店买皮肤 → 重开，整条主路径无报错；无头浏览器冒烟 10 项全过。
@@ -54,6 +55,7 @@ node tests/contract.test.mjs  # 契约 22 项，纯 Node，不需要浏览器
 node tests/pacing.test.mjs    # 节奏与障碍 19 项，检查速度、间距、覆盖轮次、绘制和版本接口
 node tests/pit.test.mjs       # 掉坑 8 项，检查坑宽、空中恢复、二段跳跨坑/救回和无法返回判定
 node tests/coin.test.mjs      # 金币轨迹 6 项，检查物理重合、水平高度和生成器接线
+node tests/mobile.test.mjs    # 手机竖屏 5 项，检查提示、继续按钮、遮罩解除和触屏状态
 node tools/game-tool.mjs state            # 读状态：要求 9222 端口上有已加载 index.html 的调试实例
 node tools/game-tool.mjs run --frames 900 # 跑一次循环，上限 3600 帧
 ```
@@ -71,7 +73,7 @@ node tools/game-tool.mjs run --frames 900 # 跑一次循环，上限 3600 帧
 
 - 规则在 `AGENTS.md`：R1 改动范围白名单、R2 密钥与依赖禁令、R3 断言条数不得低于 `tools/test-baseline.json`、R4 完成定义；
 - 提交钩子 `.githooks/pre-commit`（安装：`git config core.hooksPath .githooks`）只跑 `scripts/check-rules.mjs --staged`，越界或带密钥即非 0 退出；
-- 一条命令跑完九项：`node scripts/gate.mjs`（规则 / 格式 / 契约 22 / 冒烟 10 / 手感 5 / 节奏与障碍 19 / 掉坑 8 / 金币轨迹 6 / 动效 9），任一项失败停止；
+- 一条命令跑完十项：`node scripts/gate.mjs`（规则 / 格式 / 契约 22 / 冒烟 10 / 手感 5 / 节奏与障碍 19 / 掉坑 8 / 金币轨迹 6 / 手机竖屏 5 / 动效 9），任一项失败停止；
 - 测试一律用随机调试端口，收尾 `taskkill /T` 结束整棵进程树——固定端口曾被残留实例占住，导致连到旧页面出现假绿灯。
 
 **提交约定**：一个改动一个 commit，信息写清「做了什么 + 为什么」，中文。
