@@ -111,6 +111,30 @@ try {
   check('跨坑后重新落稳在右侧平台', jump.state === 'playing' && jump.onGround && jump.feet === 430,
     `x=${jump.x} onGround=${jump.onGround} feet=${jump.feet}`);
 
+  const airRescue = await evalIn(send, `(() => {
+    ${SCENE}
+    let frames = 0;
+    for (; frames < 40; frames++) updatePlaying(1 / 120);
+    const aliveAfterCoyote = Game.state === 'playing' && __p.jumps === 0;
+    Input.jumpQueued = true;
+    let doubled = false;
+    for (; frames < 260 && Game.state === 'playing'; frames++) {
+      if (!doubled && __p.jumps === 1 && __p.vy > 150) {
+        Input.jumpQueued = true;
+        doubled = true;
+      }
+      updatePlaying(1 / 120);
+    }
+    return {
+      aliveAfterCoyote, doubled, state: Game.state,
+      x: Math.round(__p.x), onGround: __p.onGround, feet: Math.round(__p.y + __p.h)
+    };
+  })()`);
+  check('跑出平台超过土狼时间后仍保留空中起跳救回机会',
+    airRescue.aliveAfterCoyote && airRescue.doubled && airRescue.state === 'playing' &&
+      airRescue.x > 700 && airRescue.onGround && airRescue.feet === 430,
+    `alive=${airRescue.aliveAfterCoyote} doubled=${airRescue.doubled} state=${airRescue.state} x=${airRescue.x}`);
+
   const rescue = await evalIn(send, `(() => {
     ${SCENE}
     __p.x = 550; __p.y = 430 - __p.h + 20; __p.vy = 300;

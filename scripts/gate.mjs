@@ -15,7 +15,7 @@ const STEPS = [
   { name: '冒烟测试（10 项）', cmd: 'node', args: ['tests/smoke.mjs'] },
   { name: '手感测试（土狼时间/落地缓冲）', cmd: 'node', args: ['tests/feel.test.mjs'] },
   { name: '节奏与障碍测试（19 项）', cmd: 'node', args: ['tests/pacing.test.mjs'] },
-  { name: '掉坑测试（宽度/恢复/无法返回 7 项）', cmd: 'node', args: ['tests/pit.test.mjs'] },
+  { name: '掉坑测试（宽度/空中恢复/无法返回 8 项）', cmd: 'node', args: ['tests/pit.test.mjs'] },
   { name: '金币轨迹测试（物理弧线/水平高度 6 项）', cmd: 'node', args: ['tests/coin.test.mjs'] },
   { name: '动效测试（减少动效偏好）', cmd: 'node', args: ['tests/motion.test.mjs'] },
 ];

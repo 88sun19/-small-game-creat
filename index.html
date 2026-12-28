@@ -73,7 +73,7 @@
 "use strict";
 
 // 发布版本由正式 Git 标签同步管理；页面只暴露只读查询接口，不允许外部改写。
-const APP_VERSION = 'v0.2.7';
+const APP_VERSION = 'v0.2.8';
 window.getAppVersion = () => APP_VERSION;
 
 /* ==========================================================================
@@ -2130,6 +2130,7 @@ function updatePlaying(dt) {
   Game.distance = p.x / CONFIG.world.pixelsPerMeter;
   Game.speed = Game.speedAtDistance(Game.distance);
   Game.score = Math.floor(Game.distance * CONFIG.score.perMeter) + Game.coinScore + Game.bonusScore;
+  const overPit = World.groundAt(p.x + p.w / 2) === null;
 
   // 阶段推进（每 metersPerStage 米换场景）
   const targetStage = Math.floor(Game.distance / CONFIG.stage.metersPerStage);
@@ -2149,7 +2150,8 @@ function updatePlaying(dt) {
   if (p.jumpBuffer > 0) p.jumpBuffer = Math.max(0, p.jumpBuffer - dt);
   if (Input.consumeJump()) p.jumpBuffer = CONFIG.player.jumpBufferTime;
   if (p.jumpBuffer > 0) {
-    const canFirst = p.jumps === 0 && (p.onGround || p.coyote > 0);
+    // 普通空中仍不能补一段跳；已经跑进坑里时保留一次恢复跳，之后还可接二段跳。
+    const canFirst = p.jumps === 0 && (p.onGround || p.coyote > 0 || overPit);
     const canSecond = p.jumps === 1;
     if (canFirst || canSecond) {
       // 滑铲中起跳：立刻恢复站立尺寸，否则滑铲计时在半空结束时会把角色瞬移
@@ -2207,8 +2209,8 @@ function updatePlaying(dt) {
     // 落到更低一层平台时也不会触发落地的挤压与粒子。
     p.onGround = false;
     p.coyote = Math.max(0, p.coyote - dt);
-    const jumpAvailable = p.jumps === 1 || (p.jumps === 0 && p.coyote > 0);
-    if (!jumpAvailable && !canLandFromFall(p, speed)) {
+    const recoveryJumpAvailable = p.jumps < 2;
+    if (!recoveryJumpAvailable && !canLandFromFall(p, speed)) {
       Game.gameOver('fall');
       return;
     }
